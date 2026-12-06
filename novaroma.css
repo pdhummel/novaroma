@@ -61,5 +61,18 @@
 */
 
 
+#nr-board {
+    position: relative;
+    /* width: 2048px;  */
+    /* height: 2048px; */
+    width: 100%;
+    max-width: 950px;   /* Caps the maximum size on large monitors */
+    aspect-ratio: 1 / 1; /* Keeps the board a perfect square */
+    margin: 0 auto; /* Centers the board horizontally */
+    background-image: url('img/NR_Main_board_assembly_TTS.jpg');
+    background-size: 100% 100%;
+    background-repeat: no-repeat;
+}
+
 
 

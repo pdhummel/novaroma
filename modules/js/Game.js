@@ -154,9 +154,13 @@ export class Game {
 
         // Example to add a div on the game area
         this.bga.gameArea.getElement().insertAdjacentHTML('beforeend', `
-            <div id="player-tables"></div>
+            <div id="nr-board"></div>
         `);
         
+        this.bga.gameArea.getElement().insertAdjacentHTML('beforeend', `
+            <div id="player-tables"></div>
+        `);
+
         // Setting up player boards
         Object.values(gamedatas.players).forEach(player => {
             // example of setting up players boards
