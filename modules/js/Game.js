@@ -183,13 +183,47 @@ export class Game {
             `);
         });
         
-        // TODO: Set up your game interface here, according to "gamedatas"
-        
+        // Set up action tiles in the Forum Area
+        this.setupActionTiles();
 
         // Setup game notifications to handle (see "setupNotifications" method below)
         this.setupNotifications();
 
         console.log( "Ending game setup" );
+    }
+
+    /**
+     * Place action tiles in the Forum Area of the board
+     * 8 tiles in 2 rows: Recruit, Build, Produce, Sail (top)
+     *                    Race, Petition, Trade, Upgrade (bottom)
+     */
+    setupActionTiles() {
+        const actionTiles = [
+            { id: 'action-recruit', name: 'Recruit' },
+            { id: 'action-build', name: 'Build' },
+            { id: 'action-produce', name: 'Produce' },
+            { id: 'action-sail', name: 'Sail' },
+            { id: 'action-race', name: 'Race' },
+            { id: 'action-petition', name: 'Petition' },
+            { id: 'action-trade', name: 'Trade' },
+            { id: 'action-upgrade', name: 'Upgrade' },
+        ];
+
+        actionTiles.forEach(tile => {
+            const board = document.getElementById('nr-board');
+            if (board) {
+                board.insertAdjacentHTML('beforeend', `
+                    <div id="${tile.id}" class="nr-action-tile" 
+                         title="${tile.name}"></div>
+                `);
+                
+                // Add click handler for each action tile
+                document.getElementById(tile.id).addEventListener('click', () => {
+                    console.log('Action tile clicked:', tile.id);
+                    // TODO: Implement action handling when action tiles are clickable
+                });
+            }
+        });
     }
 
     ///////////////////////////////////////////////////
