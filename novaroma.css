@@ -79,7 +79,7 @@
     position: absolute;
     cursor: pointer;
     background-image: url('img/action-tiles.png');
-    background-size: 364px 180px;  /* 4 tiles x 91px = 364px, 2 tiles x 90px = 180px */
+    background-size: 400% 200%;  /* 4 columns × 100%, 2 rows × 100% */
     background-repeat: no-repeat;
 }
 
@@ -89,16 +89,16 @@
 /* Tile size: 4.5% x 4.4% of board (80% of 5.6% x 5.5% cell) */
 
 /* Row 1: 4 tiles in cells 0-3 of row 0 (top of Forum) */
-#action-recruit { width: 4.5%; height: 4.4%; left: 41.7%; top: 37.6%; background-position: 0 0; }
-#action-build { width: 4.5%; height: 4.4%; left: 47.3%; top: 37.6%; background-position: -91px 0; }
-#action-produce { width: 4.5%; height: 4.4%; left: 52.9%; top: 37.6%; background-position: -182px 0; }
-#action-sail { width: 4.5%; height: 4.4%; left: 58.4%; top: 37.6%; background-position: -273px 0; }
+#action-recruit { width: 4.5%; height: 4.4%; left: 41.7%; top: 37.6%; background-position: 0% 0%; }
+#action-build { width: 4.5%; height: 4.4%; left: 47.3%; top: 37.6%; background-position: 33.333% 0%; }
+#action-produce { width: 4.5%; height: 4.4%; left: 52.9%; top: 37.6%; background-position: 66.667% 0%; }
+#action-sail { width: 4.5%; height: 4.4%; left: 58.4%; top: 37.6%; background-position: 100% 0%; }
 
 /* Column: 4 tiles in rightmost cell of rows 1-4 (below Emperor area) */
-#action-race { width: 4.5%; height: 4.4%; left: 64.0%; top: 43.1%; background-position: 0 -90px; }
-#action-petition { width: 4.5%; height: 4.4%; left: 64.0%; top: 48.6%; background-position: -91px -90px; }
-#action-trade { width: 4.5%; height: 4.4%; left: 64.0%; top: 54.2%; background-position: -182px -90px; }
-#action-upgrade { width: 4.5%; height: 4.4%; left: 64.0%; top: 59.7%; background-position: -273px -90px; }
+#action-race { width: 4.5%; height: 4.4%; left: 64.0%; top: 43.1%; background-position: 0% 100%; }
+#action-petition { width: 4.5%; height: 4.4%; left: 64.0%; top: 48.6%; background-position: 33.333% 100%; }
+#action-trade { width: 4.5%; height: 4.4%; left: 64.0%; top: 54.2%; background-position: 66.667% 100%; }
+#action-upgrade { width: 4.5%; height: 4.4%; left: 64.0%; top: 59.7%; background-position: 100% 100%; }
 
 /* Tooltip on hover */
 .nr-action-tile:hover {
