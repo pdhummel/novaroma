@@ -18,6 +18,7 @@ declare(strict_types=1);
 
 namespace Bga\Games\NovaRoma;
 
+use Bga\Games\NovaRoma\ForumBoard;
 use Bga\Games\NovaRoma\States\PlayerTurn;
 use Bga\GameFramework\Components\Counters\PlayerCounter;
 
@@ -26,6 +27,86 @@ class Game extends \Bga\GameFramework\Table
     public static array $CARD_TYPES;
 
     public PlayerCounter $playerEnergy;
+
+    /**
+     * The 8 Forum action tiles (name, DOM id, sprite cell, default slot), the
+     * 8 fixed Forum slots, and the random-placement logic all live in
+     * ForumBoard. That class is the single source of truth for the Forum Area;
+     * the front end renders its output verbatim.
+     *
+     * @see \Bga\Games\NovaRoma\ForumBoard
+     */
+    private const FORUM_ACTION_COUNT = ForumBoard::SPRITE_COLS * ForumBoard::SPRITE_ROWS;
+
+    /**
+     * Setup the Forum board at game start.
+     *
+     * The 8 action tiles are placed in a random order across the 8 Forum slots
+     * (a shuffled bijection, so every slot is filled exactly once and no two
+     * tiles overlap). The random layout is computed and persisted here so the
+     * front end can render it verbatim and it survives page refreshes.
+     *
+     * @return void
+     */
+    private function setupForumBoard(): void
+    {
+        $placement = ForumBoard::buildRandomPlacement();
+
+        // Defensive guards: a bug here would corrupt the board for the whole
+        // game, so fail loudly rather than persist a broken layout.
+        if (count($placement) !== self::FORUM_ACTION_COUNT) {
+            throw new \RuntimeException(
+                sprintf('ForumBoard produced %d placements, expected %d', count($placement), self::FORUM_ACTION_COUNT)
+            );
+        }
+
+        $slotIds = array_map(static fn (array $p) => (int)$p['slotId'], $placement);
+        if (count($slotIds) !== count(array_unique($slotIds))) {
+            throw new \RuntimeException('ForumBoard produced duplicate Forum slot ids');
+        }
+
+        static::DbQuery(
+            sprintf(
+                "INSERT INTO forum_action (action_id_str, action_name, slot_id, action_left, action_top, bg_pos_x, bg_pos_y) VALUES %s",
+                ForumBoard::buildInsertValues($placement)
+            )
+        );
+    }
+
+    /**
+     * Get the current Forum board state: the action tile occupying each slot.
+     *
+     * Ordered by slot so the front end renders tiles in a stable order.
+     *
+     * @return array<int, array{
+     *     actionId: string, actionName: string, slotId: int,
+     *     left: float, top: float, bgPosX: float, bgPosY: float}>
+     */
+    public function getForumBoardState(): array
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT action_id_str AS actionId, action_name AS actionName, slot_id AS slotId, " .
+            "action_left AS `left`, action_top AS `top`, bg_pos_x AS bgPosX, bg_pos_y AS bgPosY " .
+            "FROM forum_action ORDER BY slot_id"
+        );
+
+        // Coerce numeric fields to floats (the DB returns strings) so the JSON
+        // sent to the front end carries real numbers, matching ForumBoard.
+        $placement = [];
+        foreach ($rows as $row) {
+            $placement[] = [
+                'actionId'   => (string)$row['actionId'],
+                'actionName' => (string)$row['actionName'],
+                'slotId'     => (int)$row['slotId'],
+                'left'       => (float)$row['left'],
+                'top'        => (float)$row['top'],
+                'bgPosX'     => (float)$row['bgPosX'],
+                'bgPosY'     => (float)$row['bgPosY'],
+            ];
+        }
+
+        return $placement;
+    }
 
     /**
      * Your global variables labels:
@@ -134,6 +215,9 @@ class Game extends \Bga\GameFramework\Table
         );
         $this->playerEnergy->fillResult($result);
 
+        // Get Forum board state (randomly placed action tiles)
+        $result["forumActionPlacement"] = $this->getForumBoardState();
+
         // TODO: Gather all information about current game situation (visible by player $currentPlayerId).
 
         return $result;
@@ -184,6 +268,9 @@ class Game extends \Bga\GameFramework\Table
         // Dummy content.
         // $this->tableStats->init('table_teststat1', 0);
         // $this->playerStats->init('player_teststat1', 0);
+
+        // Setup Forum board with random tile placement
+        $this->setupForumBoard();
 
         // TODO: Setup the initial game situation here.
 

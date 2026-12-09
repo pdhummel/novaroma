@@ -30,3 +30,26 @@
 
 -- Example 2: add a custom field to the standard "player" table
 -- ALTER TABLE `player` ADD `player_my_custom_field` INT UNSIGNED NOT NULL DEFAULT 0;
+
+-- Forum action tiles (the 8 actions placed randomly each game)
+--
+-- The board layout / placement is computed by Bga\Games\NovaRoma\ForumBoard:
+--   - each action is assigned a random board slot (0-7) at game start
+--   - left/top are the % coordinates of that slot (from ForumBoard::SLOTS)
+--   - bg_pos_x/bg_pos_y are the % background-position of the action's cell in the
+--     4x2 action-tiles sprite (from ForumBoard::spritePosition())
+-- The front end (Game.js) renders these values directly, so the DOM always
+-- matches the backend representation exactly.
+CREATE TABLE IF NOT EXISTS `forum_action` (
+  `action_id`   INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `action_id_str` VARCHAR(32) NOT NULL COMMENT 'DOM id, e.g. action-recruit',
+  `action_name` VARCHAR(32) NOT NULL,
+  `slot_id`     TINYINT UNSIGNED NOT NULL COMMENT 'Forum slot 0-7 the action occupies',
+  `action_left` FLOAT NOT NULL COMMENT 'Slot X position, % of board (0-100)',
+  `action_top`  FLOAT NOT NULL COMMENT 'Slot Y position, % of board (0-100)',
+  `bg_pos_x`    FLOAT NOT NULL DEFAULT 0 COMMENT 'Sprite background-position X, %',
+  `bg_pos_y`    FLOAT NOT NULL DEFAULT 0 COMMENT 'Sprite background-position Y, %',
+  PRIMARY KEY (`action_id`),
+  UNIQUE KEY `uq_forum_action_id_str` (`action_id_str`),
+  UNIQUE KEY `uq_forum_action_slot` (`slot_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;

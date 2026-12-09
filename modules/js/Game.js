@@ -27,7 +27,21 @@
  * }} NovaRomaPlayer
  */
 /**
+ * One Forum action tile as produced by the backend (ForumBoard::buildRandomPlacement).
+ * The front end renders these verbatim, so this shape must match the PHP record.
+ *
+ * @typedef {Object} ForumActionPlacement
+ * @property {string} actionId   DOM id, e.g. "action-recruit"
+ * @property {string} actionName human readable action name
+ * @property {number} slotId     Forum slot (0-7) the action occupies this game
+ * @property {number} left       slot X position, % of board (0-100)
+ * @property {number} top        slot Y position, % of board (0-100)
+ * @property {number} bgPosX     sprite background-position X, % (cell in 4x2 sprite)
+ * @property {number} bgPosY     sprite background-position Y, %
+ */
+/**
  * @typedef {Gamedatas<NovaRomaPlayer> & {
+ *   forumActionPlacement: ForumActionPlacement[]
  * }} NovaRomaGamedatas
  */
 /**
@@ -193,36 +207,64 @@ export class Game {
     }
 
     /**
-     * Place action tiles in the Forum Area of the board
-     * 8 tiles in 2 rows: Recruit, Build, Produce, Sail (top)
-     *                    Race, Petition, Trade, Upgrade (bottom)
+     * Render the Forum Area action tiles.
+     *
+     * This is a pure renderer: it does not decide where any tile goes. The
+     * backend (ForumBoard::buildRandomPlacement, persisted in setupNewGame)
+     * decides the random layout and sends it in `gamedatas.forumActionPlacement`,
+     * one entry per action with the exact CSS values needed to draw it:
+     *
+     *   { actionId, actionName, slotId, left, top, bgPosX, bgPosY }
+     *
+     * left/top       -> position of the tile on the board (% of board)
+     * bgPosX/bgPosY  -> background-position of the tile's cell in the 4x2
+     *                   action-tiles sprite (so the right art shows for each action)
+     *
+     * Because both position and sprite cell come from the same backend record,
+     * the rendered board always matches the backend representation exactly.
      */
     setupActionTiles() {
-        const actionTiles = [
-            { id: 'action-recruit', name: 'Recruit' },
-            { id: 'action-build', name: 'Build' },
-            { id: 'action-produce', name: 'Produce' },
-            { id: 'action-sail', name: 'Sail' },
-            { id: 'action-race', name: 'Race' },
-            { id: 'action-petition', name: 'Petition' },
-            { id: 'action-trade', name: 'Trade' },
-            { id: 'action-upgrade', name: 'Upgrade' },
-        ];
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return;
+        }
 
-        actionTiles.forEach(tile => {
-            const board = document.getElementById('nr-board');
-            if (board) {
-                board.insertAdjacentHTML('beforeend', `
-                    <div id="${tile.id}" class="nr-action-tile" 
-                         title="${tile.name}"></div>
-                `);
-                
-                // Add click handler for each action tile
-                document.getElementById(tile.id).addEventListener('click', () => {
-                    console.log('Action tile clicked:', tile.id);
-                    // TODO: Implement action handling when action tiles are clickable
-                });
-            }
+        const placements = (this.gamedatas && this.gamedatas.forumActionPlacement) || [];
+
+        if (placements.length === 0) {
+            // No placement yet (e.g. the forum_action table has not been created
+            // for this table). Log so it is visible during development; the rest
+            // of the board still renders.
+            console.warn('setupActionTiles: no forumActionPlacement in gamedatas; Forum Area left empty.');
+            return;
+        }
+
+        // Render one tile per backend record, in backend (slot) order.
+        placements.forEach((placement) => {
+            const el = document.createElement('div');
+            el.id = placement.actionId;
+            el.className = 'nr-action-tile';
+            el.title = placement.actionName;
+
+            // Bookkeeping for debugging / inspection.
+            el.dataset.actionName = placement.actionName;
+            el.dataset.slotId = String(placement.slotId);
+
+            // Position the tile on the board (from the slot the backend assigned).
+            el.style.left = `${placement.left}%`;
+            el.style.top = `${placement.top}%`;
+
+            // Select this action's cell in the 4x2 sprite. This is what makes
+            // each tile show the correct art instead of all showing cell (0,0).
+            el.style.backgroundPosition = `${placement.bgPosX}% ${placement.bgPosY}%`;
+
+            el.addEventListener('click', () => {
+                console.log('Action tile clicked:', placement.actionId, placement.actionName);
+                // TODO: dispatch the action (e.g. performAction('actXxx')) when
+                //       action tiles become clickable.
+            });
+
+            board.appendChild(el);
         });
     }
 

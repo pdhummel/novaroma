@@ -74,31 +74,24 @@
     background-repeat: no-repeat;
 }
 
-/* Action Tiles CSS Sprite */
+/* Action Tiles CSS Sprite.
+ *
+ * The tile size and the sprite are fixed here. The per-tile position (left/top)
+ * and the per-tile sprite cell (background-position) are applied as INLINE styles
+ * by Game.js setupActionTiles(), which reads them from the backend
+ * (gamedatas.forumActionPlacement, produced by ForumBoard). Do NOT hardcode
+ * left/top/background-position per action id in CSS - the backend decides them so
+ * the placement is random each game and the front end always matches the backend.
+ */
 .nr-action-tile {
     position: absolute;
     cursor: pointer;
+    width: 4.5%;
+    height: 4.4%;
     background-image: url('img/action-tiles.png');
     background-size: 400% 200%;  /* 4 columns × 100%, 2 rows × 100% */
     background-repeat: no-repeat;
 }
-
-/* Forum Area on 2048x2048 board: Top-left (854, 770), Bottom-right (1425, 1335) */
-/* Forum is approximately a 5x5 grid with cells of ~114x113px */
-/* Using percentages relative to board for responsive scaling */
-/* Tile size: 4.5% x 4.4% of board (80% of 5.6% x 5.5% cell) */
-
-/* Row 1: 4 tiles in cells 0-3 of row 0 (top of Forum) */
-#action-recruit { width: 4.5%; height: 4.4%; left: 41.7%; top: 37.6%; background-position: 0% 0%; }
-#action-build { width: 4.5%; height: 4.4%; left: 47.3%; top: 37.6%; background-position: 33.333% 0%; }
-#action-produce { width: 4.5%; height: 4.4%; left: 52.9%; top: 37.6%; background-position: 66.667% 0%; }
-#action-sail { width: 4.5%; height: 4.4%; left: 58.4%; top: 37.6%; background-position: 100% 0%; }
-
-/* Column: 4 tiles in rightmost cell of rows 1-4 (below Emperor area) */
-#action-race { width: 4.5%; height: 4.4%; left: 64.0%; top: 43.1%; background-position: 0% 100%; }
-#action-petition { width: 4.5%; height: 4.4%; left: 64.0%; top: 48.6%; background-position: 33.333% 100%; }
-#action-trade { width: 4.5%; height: 4.4%; left: 64.0%; top: 54.2%; background-position: 66.667% 100%; }
-#action-upgrade { width: 4.5%; height: 4.4%; left: 64.0%; top: 59.7%; background-position: 100% 100%; }
 
 /* Tooltip on hover */
 .nr-action-tile:hover {
