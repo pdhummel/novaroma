@@ -39,6 +39,14 @@ class Game extends \Bga\GameFramework\Table
     private const FORUM_ACTION_COUNT = ForumBoard::SPRITE_COLS * ForumBoard::SPRITE_ROWS;
 
     /**
+     * Emperor tiles shuffled into the stack for a standard (1-4 player,
+     * including the 2-player) game: one per round, 5 rounds. The Solo variant
+     * uses the full EMPEROR_TILES_TOTAL instead. See rulebook setup step 6
+     * and the Solo rules.
+     */
+    private const EMPEROR_STACK_STANDARD = 5;
+
+    /**
      * Setup the Forum board at game start.
      *
      * The 8 action tiles are placed in a random order across the 8 Forum slots
@@ -76,16 +84,21 @@ class Game extends \Bga\GameFramework\Table
     /**
      * Setup the top Emperor tile at game start.
      *
-     * The 8 Emperor tiles are shuffled (buildRandomEmperorOrder) and the
-     * top of the stack (first in the shuffled order) is the one displayed
-     * in the top right corner of the Forum Area (EMPEROR_STACK_POSITION).
+     * The Emperor tiles are shuffled (buildRandomEmperorOrder) and the top of
+     * the stack (first in the shuffled order) is the one displayed in the top
+     * right corner of the Forum Area (EMPEROR_STACK_POSITION).
+     *
+     * The number of tiles placed in the stack is variant-aware
+     * (startingEmperorStackSize): 5 for a standard game, all 8 for Solo. That
+     * count is stored as emperor_stack_count and decremented one per round as
+     * the Emperor Phase reveals the next tile.
      *
      * @return void
      */
     private function setupEmperorTop(): void
     {
         $order = ForumBoard::buildRandomEmperorOrder();
-        $placement = ForumBoard::topEmperorPlacement($order);
+        $placement = ForumBoard::topEmperorPlacement($order, $this->startingEmperorStackSize());
 
         static::DbQuery(
             sprintf(
@@ -93,6 +106,29 @@ class Game extends \Bga\GameFramework\Table
                 ForumBoard::buildEmperorTopInsertValues($placement)
             )
         );
+    }
+
+    /**
+     * Number of Emperor tiles shuffled into the stack at game start.
+     *
+     * The starting stack size depends on the variant:
+     *   - standard (1-4 player, incl. 2-player): 5 tiles, one per round
+     *     (the game lasts 5 rounds, see rulebook setup step 6);
+     *   - Solo                                  : all EMPEROR_TILES_TOTAL
+     *     (8) tiles, reshuffled when exhausted (see rulebook Solo rules).
+     *
+     * The returned value is the number of tiles REMAINING in the stack at
+     * game start. It is stored in emperor_top (emperor_stack_count) and is
+     * decremented one per round as the Emperor Phase reveals a new tile, so
+     * the top-tile hover text always reflects the remaining stack size.
+     *
+     * @return int
+     */
+    private function startingEmperorStackSize(): int
+    {
+        return $this->isSoloGame()
+            ? ForumBoard::EMPEROR_TILES_TOTAL
+            : self::EMPEROR_STACK_STANDARD;
     }
 
     /**

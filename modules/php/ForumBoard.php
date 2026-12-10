@@ -107,12 +107,19 @@ class ForumBoard
     ];
 
     /**
-     * Total number of Emperor tiles in the stack at game start (before any are
-     * drawn). This must stay in lock-step with EMPEROR_TILES (see the test that
-     * asserts EMPEROR_STACK_SIZE === count(EMPEROR_TILES)). It is the default
-     * stack count shown in the top tile hover text.
+     * Total number of Emperor tiles in the game (and in the
+     * emperor-tiles-8.png sprite). This must stay in lock-step with
+     * EMPEROR_TILES (see the test that asserts
+     * EMPEROR_TILES_TOTAL === count(EMPEROR_TILES)).
+     *
+     * NOTE: this is the total tile count, NOT the starting stack size. The
+     * number of tiles shuffled into the stack at game start depends on the
+     * variant (see Game::startingEmperorStackSize): 5 for a standard game,
+     * all EMPEROR_TILES_TOTAL for Solo. It is also the default $count for
+     * topEmperorPlacement (the full stack), which is what the hover text
+     * shows before any tiles are drawn.
      */
-    public const EMPEROR_STACK_SIZE = 8;
+    public const EMPEROR_TILES_TOTAL = 8;
 
     /**
      * Position of the Emperor tile stack: the top right corner of the
@@ -264,14 +271,17 @@ class ForumBoard
      * background-position.
      *
      * The $count is the number of Emperor tiles remaining in the stack; it
-     * defaults to the full stack so the hover text shows the total. It is
-     * stored alongside the top tile and decremented as tiles are drawn.
+     * defaults to the full stack (EMPEROR_TILES_TOTAL) so the hover text
+     * shows the total before any tiles are drawn. The caller passes the
+     * variant-aware starting count (see Game::startingEmperorStackSize); the
+     * count is stored alongside the top tile and decremented as tiles are
+     * drawn (Emperor Phase).
      *
      * @param array<int, string> $order result of buildRandomEmperorOrder()
-     * @param int $count tiles remaining in the stack (defaults to all 8)
+     * @param int $count tiles remaining in the stack (defaults to the full stack)
      * @return array{id: string, left: float, top: float, count: int, bgPosX: float, bgPosY: float}
      */
-    public static function topEmperorPlacement(array $order, int $count = self::EMPEROR_STACK_SIZE): array
+    public static function topEmperorPlacement(array $order, int $count = self::EMPEROR_TILES_TOTAL): array
     {
         $id = (string)($order[0] ?? '');
         $placement = self::emperorPlacement($id);
