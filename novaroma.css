@@ -79,7 +79,7 @@
  * The tile size and the sprite are fixed here. The per-tile position (left/top)
  * and the per-tile sprite cell (background-position) are applied as INLINE styles
  * by Game.js setupActionTiles(), which reads them from the backend
- * (gamedatas.forumActionPlacement, produced by ForumBoard). Do NOT hardcode
+ * (gamedatas.forumActionPlacement, produced by ForumArea). Do NOT hardcode
  * left/top/background-position per action id in CSS - the backend decides them so
  * the placement is random each game and the front end always matches the backend.
  */
@@ -105,7 +105,7 @@
  * (left/top) and the per-tile sprite cell (background-position) are
  * applied as INLINE styles by Game.js setupEmperorTop(), which reads
  * them from the backend (gamedatas.emperorTopTile, produced by
- * ForumBoard::topEmperorPlacement). Do NOT hardcode left/top/
+ * ForumArea::topEmperorPlacement). Do NOT hardcode left/top/
  * background-position per emperor id in CSS - the backend decides them.
  */
 .nr-emperor-tile {

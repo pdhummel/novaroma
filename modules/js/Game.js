@@ -27,7 +27,7 @@
  * }} NovaRomaPlayer
  */
 /**
- * One Forum action tile as produced by the backend (ForumBoard::buildRandomPlacement).
+ * One Forum action tile as produced by the backend (ForumArea::buildRandomPlacement).
  * The front end renders these verbatim, so this shape must match the PHP record.
  *
  * @typedef {Object} ForumActionPlacement
@@ -226,7 +226,7 @@ export class Game {
      * Render the Forum Area action tiles.
      *
      * This is a pure renderer: it does not decide where any tile goes. The
-     * backend (ForumBoard::buildRandomPlacement, persisted in setupNewGame)
+     * backend (ForumArea::buildRandomPlacement, persisted in setupNewGame)
      * decides the random layout and sends it in `gamedatas.forumActionPlacement`,
      * one entry per action with the exact CSS values needed to draw it:
      *

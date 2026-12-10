@@ -51,7 +51,7 @@
 <body>
     <h3>Forum Area — action tiles rendered from backend placement</h3>
     <p>Left/top and background-position are applied inline from <code>PLACEMENT</code>
-       (a sample of <code>ForumBoard::buildRandomPlacement()</code>), exactly as
+       (a sample of <code>ForumArea::buildRandomPlacement()</code>), exactly as
        <code>Game.js setupActionTiles()</code> does. Each tile's label shows its
        action name; the red outline is a test overlay.</p>
 
@@ -62,10 +62,10 @@
     </div>
 
 <script>
-// ---- Sample payload: a ForumBoard::buildRandomPlacement() result. ----
+// ---- Sample payload: a ForumArea::buildRandomPlacement() result. ----
 // Regenerate with:
-//   php -r 'require "modules/php/ForumBoard.php"; use Bga\Games\NovaRoma\ForumBoard;
-//           echo json_encode(ForumBoard::buildRandomPlacement());'
+//   php -r 'require "modules/php/ForumArea.php"; use Bga\Games\NovaRoma\ForumArea;
+//           echo json_encode(ForumArea::buildRandomPlacement());'
 const PLACEMENT = [
     { "actionId": "action-recruit",  "actionName": "Recruit",  "slotId": 6, "left": 64,   "top": 54.2, "bgPosX": 0,     "bgPosY": 0 },
     { "actionId": "action-build",    "actionName": "Build",    "slotId": 5, "left": 64,   "top": 48.6, "bgPosX": 33.33, "bgPosY": 0 },

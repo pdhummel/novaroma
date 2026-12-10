@@ -18,7 +18,7 @@ declare(strict_types=1);
 
 namespace Bga\Games\NovaRoma;
 
-use Bga\Games\NovaRoma\ForumBoard;
+use Bga\Games\NovaRoma\ForumArea;
 use Bga\Games\NovaRoma\States\PlayerTurn;
 use Bga\GameFramework\Components\Counters\PlayerCounter;
 
@@ -31,12 +31,12 @@ class Game extends \Bga\GameFramework\Table
     /**
      * The 8 Forum action tiles (name, DOM id, sprite cell, default slot), the
      * 8 fixed Forum slots, and the random-placement logic all live in
-     * ForumBoard. That class is the single source of truth for the Forum Area;
+     * ForumArea. That class is the single source of truth for the Forum Area;
      * the front end renders its output verbatim.
      *
-     * @see \Bga\Games\NovaRoma\ForumBoard
+     * @see \Bga\Games\NovaRoma\ForumArea
      */
-    private const FORUM_ACTION_COUNT = ForumBoard::SPRITE_COLS * ForumBoard::SPRITE_ROWS;
+    private const FORUM_ACTION_COUNT = ForumArea::SPRITE_COLS * ForumArea::SPRITE_ROWS;
 
     /**
      * Emperor tiles shuffled into the stack for a standard (1-4 player,
@@ -56,27 +56,27 @@ class Game extends \Bga\GameFramework\Table
      *
      * @return void
      */
-    private function setupForumBoard(): void
+    private function setupForumArea(): void
     {
-        $placement = ForumBoard::buildRandomPlacement();
+        $placement = ForumArea::buildRandomPlacement();
 
         // Defensive guards: a bug here would corrupt the board for the whole
         // game, so fail loudly rather than persist a broken layout.
         if (count($placement) !== self::FORUM_ACTION_COUNT) {
             throw new \RuntimeException(
-                sprintf('ForumBoard produced %d placements, expected %d', count($placement), self::FORUM_ACTION_COUNT)
+                sprintf('ForumArea produced %d placements, expected %d', count($placement), self::FORUM_ACTION_COUNT)
             );
         }
 
         $slotIds = array_map(static fn (array $p) => (int)$p['slotId'], $placement);
         if (count($slotIds) !== count(array_unique($slotIds))) {
-            throw new \RuntimeException('ForumBoard produced duplicate Forum slot ids');
+            throw new \RuntimeException('ForumArea produced duplicate Forum slot ids');
         }
 
         static::DbQuery(
             sprintf(
                 "INSERT INTO forum_action (action_id_str, action_name, slot_id, action_left, action_top, bg_pos_x, bg_pos_y) VALUES %s",
-                ForumBoard::buildInsertValues($placement)
+                ForumArea::buildInsertValues($placement)
             )
         );
     }
@@ -100,13 +100,13 @@ class Game extends \Bga\GameFramework\Table
     private function setupEmperorStack(): void
     {
         $size = $this->startingEmperorStackSize();
-        $order = array_slice(ForumBoard::buildRandomEmperorOrder(), 0, $size);
-        $placement = ForumBoard::emperorStackPlacement($order);
+        $order = array_slice(ForumArea::buildRandomEmperorOrder(), 0, $size);
+        $placement = ForumArea::emperorStackPlacement($order);
 
         static::DbQuery(
             sprintf(
                 "INSERT INTO emperor_stack (stack_position, emperor_id_str, bg_pos_x, bg_pos_y) VALUES %s",
-                ForumBoard::buildEmperorStackInsertValues($placement)
+                ForumArea::buildEmperorStackInsertValues($placement)
             )
         );
     }
@@ -130,7 +130,7 @@ class Game extends \Bga\GameFramework\Table
     private function startingEmperorStackSize(): int
     {
         return $this->isSoloGame()
-            ? ForumBoard::EMPEROR_TILES_TOTAL
+            ? ForumArea::EMPEROR_TILES_TOTAL
             : self::EMPEROR_STACK_STANDARD;
     }
 
@@ -165,11 +165,11 @@ class Game extends \Bga\GameFramework\Table
         // The displayed tile sits at the fixed stack position
         // (EMPEROR_STACK_POSITION); only the sprite cell is per-tile. Coerce
         // numerics to floats so the JSON sent to the front end carries real
-        // numbers, matching ForumBoard.
+        // numbers, matching ForumArea.
         return [
             'id'     => (string)$row['emperor_id_str'],
-            'left'   => (float) ForumBoard::EMPEROR_STACK_POSITION['x'],
-            'top'    => (float) ForumBoard::EMPEROR_STACK_POSITION['y'],
+            'left'   => (float) ForumArea::EMPEROR_STACK_POSITION['x'],
+            'top'    => (float) ForumArea::EMPEROR_STACK_POSITION['y'],
             'count'  => (int)$row['remaining'],
             'bgPosX' => (float)$row['bg_pos_x'],
             'bgPosY' => (float)$row['bg_pos_y'],
@@ -213,7 +213,7 @@ class Game extends \Bga\GameFramework\Table
      *     actionId: string, actionName: string, slotId: int,
      *     left: float, top: float, bgPosX: float, bgPosY: float}>
      */
-    public function getForumBoardState(): array
+    public function getForumAreaState(): array
     {
         $rows = $this->getCollectionFromDb(
             "SELECT action_id_str, action_name, slot_id, action_left, action_top, bg_pos_x, bg_pos_y " .
@@ -221,7 +221,7 @@ class Game extends \Bga\GameFramework\Table
         );
 
         // Coerce numeric fields to floats (the DB returns strings) so the JSON
-        // sent to the front end carries real numbers, matching ForumBoard.
+        // sent to the front end carries real numbers, matching ForumArea.
         $placement = [];
         foreach ($rows as $row) {
             $placement[] = [
@@ -346,7 +346,7 @@ class Game extends \Bga\GameFramework\Table
         $this->playerEnergy->fillResult($result);
 
         // Get Forum board state (randomly placed action tiles)
-        $result["forumActionPlacement"] = $this->getForumBoardState();
+        $result["forumActionPlacement"] = $this->getForumAreaState();
 
         // Get the top Emperor tile (randomly shuffled stack)
         $result["emperorTopTile"] = $this->getEmperorTopTile();
@@ -403,7 +403,7 @@ class Game extends \Bga\GameFramework\Table
         // $this->playerStats->init('player_teststat1', 0);
 
         // Setup Forum board with random tile placement
-        $this->setupForumBoard();
+        $this->setupForumArea();
 
         // Setup the Emperor tile stack (full shuffled order, top shown at the stack position)
         $this->setupEmperorStack();

@@ -8,7 +8,7 @@
  * See http://en.boardgamearena.com/#!doc/Studio for more information.
  * -----
  *
- * ForumBoard.php
+ * ForumArea.php
  *
  * Single source of truth for the Forum Area of the board.
  *
@@ -27,7 +27,7 @@ declare(strict_types=1);
 
 namespace Bga\Games\NovaRoma;
 
-class ForumBoard
+class ForumArea
 {
     /**
      * The 8 Forum action tiles.
@@ -227,7 +227,7 @@ class ForumBoard
      */
     public static function buildInsertValues(array $placement): string
     {
-        // Column order MUST match the INSERT in Game::setupForumBoard():
+        // Column order MUST match the INSERT in Game::setupForumArea():
         //   action_id_str, action_name, slot_id, action_left, action_top, bg_pos_x, bg_pos_y
         $values = [];
         foreach ($placement as $p) {

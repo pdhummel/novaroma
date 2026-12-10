@@ -1,10 +1,10 @@
 <?php
 /**
- * Standalone test for Bga\Games\NovaRoma\ForumBoard.
+ * Standalone test for Bga\Games\NovaRoma\ForumArea.
  *
- * Run from the project root:  php test_forum_board.php
+ * Run from the project root:  php test_forum_area.php
  *
- * Requires only the ForumBoard class (no BGA framework, no database).
+ * Requires only the ForumArea class (no BGA framework, no database).
  * Exits non-zero if any assertion fails.
  */
 declare(strict_types=1);
@@ -12,7 +12,7 @@ declare(strict_types=1);
 namespace Bga\Games\NovaRoma;
 
 // Load the class under test directly.
-require __DIR__ . '/../modules/php/ForumBoard.php';
+require __DIR__ . '/../modules/php/ForumArea.php';
 
 $failures = [];
 $checks = 0;
@@ -35,31 +35,31 @@ function assert_close(float $a, float $b, string $msg, array &$failures, int &$c
     }
 }
 
-echo "== ForumBoard tests ==\n";
+echo "== ForumArea tests ==\n";
 
 // ---------------------------------------------------------------------------
 // 1. Data shape: 8 tiles, 8 slots, ids line up.
 // ---------------------------------------------------------------------------
 echo "\n[1] Static data shape\n";
-assert_true(count(ForumBoard::TILES) === 8, 'there are 8 action tiles', $failures, $checks);
-assert_true(count(ForumBoard::SLOTS) === 8, 'there are 8 forum slots', $failures, $checks);
-assert_true(ForumBoard::SPRITE_COLS === 4, 'sprite has 4 columns', $failures, $checks);
-assert_true(ForumBoard::SPRITE_ROWS === 2, 'sprite has 2 rows', $failures, $checks);
+assert_true(count(ForumArea::TILES) === 8, 'there are 8 action tiles', $failures, $checks);
+assert_true(count(ForumArea::SLOTS) === 8, 'there are 8 forum slots', $failures, $checks);
+assert_true(ForumArea::SPRITE_COLS === 4, 'sprite has 4 columns', $failures, $checks);
+assert_true(ForumArea::SPRITE_ROWS === 2, 'sprite has 2 rows', $failures, $checks);
 
-$tileIds = array_map(static fn ($t) => $t['id'], ForumBoard::TILES);
+$tileIds = array_map(static fn ($t) => $t['id'], ForumArea::TILES);
 assert_true(count($tileIds) === count(array_unique($tileIds)), 'tile DOM ids are unique', $failures, $checks);
 
-$slotIds = array_map(static fn ($s) => (int)$s['slotId'], ForumBoard::SLOTS);
+$slotIds = array_map(static fn ($s) => (int)$s['slotId'], ForumArea::SLOTS);
 assert_true(count($slotIds) === count(array_unique($slotIds)), 'slot ids are unique', $failures, $checks);
 assert_true($slotIds === [0, 1, 2, 3, 4, 5, 6, 7], 'slot ids are exactly 0..7', $failures, $checks);
 
 // Every tile has a sprite cell inside the sprite bounds.
 $allCellsOk = true;
-foreach (ForumBoard::TILES as $t) {
-    if ($t['spriteCol'] < 0 || $t['spriteCol'] >= ForumBoard::SPRITE_COLS) {
+foreach (ForumArea::TILES as $t) {
+    if ($t['spriteCol'] < 0 || $t['spriteCol'] >= ForumArea::SPRITE_COLS) {
         $allCellsOk = false;
     }
-    if ($t['spriteRow'] < 0 || $t['spriteRow'] >= ForumBoard::SPRITE_ROWS) {
+    if ($t['spriteRow'] < 0 || $t['spriteRow'] >= ForumArea::SPRITE_ROWS) {
         $allCellsOk = false;
     }
 }
@@ -81,7 +81,7 @@ $cases = [
     [3, 1, 100.0, 100.0],
 ];
 foreach ($cases as [$c, $r, $ex, $ey]) {
-    $p = ForumBoard::spritePosition($c, $r);
+    $p = ForumArea::spritePosition($c, $r);
     assert_close($p['x'], $ex, "col $c -> x=$ex", $failures, $checks);
     assert_close($p['y'], $ey, "row $r -> y=$ey", $failures, $checks);
 }
@@ -96,7 +96,7 @@ $slotPermutationCount = 0;
 $seenPermutations = [];
 
 for ($i = 0; $i < $N; $i++) {
-    $pl = ForumBoard::buildRandomPlacement();
+    $pl = ForumArea::buildRandomPlacement();
 
     if (count($pl) !== 8) {
         $placementOk = false;
@@ -129,7 +129,7 @@ for ($i = 0; $i < $N; $i++) {
     }
 
     // All 8 distinct actions and ids present.
-    $expNames = array_map(static fn ($t) => $t['name'], ForumBoard::TILES);
+    $expNames = array_map(static fn ($t) => $t['name'], ForumArea::TILES);
     $expNamesSorted = $expNames;
     sort($names);
     sort($expNamesSorted);
@@ -143,8 +143,8 @@ for ($i = 0; $i < $N; $i++) {
     }
 
     // left/top match the slot the backend assigned; bgPos matches the action's cell.
-    $slotsById = ForumBoard::slotsById();
-    foreach (ForumBoard::TILES as $t) {
+    $slotsById = ForumArea::slotsById();
+    foreach (ForumArea::TILES as $t) {
         $row = null;
         foreach ($pl as $r) {
             if ($r['actionName'] === $t['name']) {
@@ -165,7 +165,7 @@ for ($i = 0; $i < $N; $i++) {
             $placementOk = false;
             break 2;
         }
-        $sprite = ForumBoard::spritePosition((int)$t['spriteCol'], (int)$t['spriteRow']);
+        $sprite = ForumArea::spritePosition((int)$t['spriteCol'], (int)$t['spriteRow']);
         if (abs((float)$row['bgPosX'] - $sprite['x']) > 1e-6 || abs((float)$row['bgPosY'] - $sprite['y']) > 1e-6) {
             $placementOk = false;
             break 2;
@@ -193,8 +193,8 @@ assert_true($slotPermutationCount >= 20, "shuffle produces variety (saw $slotPer
 // 4. buildInsertValues: well-formed SQL VALUES list.
 // ---------------------------------------------------------------------------
 echo "\n[4] buildInsertValues SQL shape\n";
-$pl = ForumBoard::buildRandomPlacement();
-$sql = ForumBoard::buildInsertValues($pl);
+$pl = ForumArea::buildRandomPlacement();
+$sql = ForumArea::buildInsertValues($pl);
 
 // 8 value tuples => 7 separators of the ")," between them.
 $tupleCount = substr_count($sql, "),(") + 1;
@@ -236,7 +236,7 @@ if (preg_match_all("/\(([^()]*)\)/", $sql, $m)) {
             }
         }
         // field 1 (action_name) must be one of the 8 known names.
-        $known = array_map(static fn ($t) => $t['name'], ForumBoard::TILES);
+        $known = array_map(static fn ($t) => $t['name'], ForumArea::TILES);
         if (!in_array(trim($fields[1], "'"), $known, true)) {
             $tupleOk = false;
             $failures[] = "tuple #$idx action_name not known: " . $fields[1];
@@ -253,7 +253,7 @@ assert_true(!preg_match('/\d+\.\d{5,}/', $sql), 'no over-long float literals in 
 
 // The SQL must reference exactly the 8 known action ids.
 $allRefs = true;
-foreach (ForumBoard::TILES as $t) {
+foreach (ForumArea::TILES as $t) {
     if (!str_contains($sql, "'" . $t['id'] . "'")) {
         $allRefs = false;
     }
@@ -264,18 +264,18 @@ assert_true($allRefs, 'SQL references every action id', $failures, $checks);
 // 5. Emperor tiles: data shape, shuffle invariants, full shuffled stack.
 // ---------------------------------------------------------------------------
 echo "\n[5] Emperor tiles\n";
-assert_true(count(ForumBoard::EMPEROR_TILES) === 8, 'there are 8 emperor tiles', $failures, $checks);
-assert_true(ForumBoard::EMPEROR_TILES_TOTAL === count(ForumBoard::EMPEROR_TILES), 'EMPEROR_TILES_TOTAL matches the number of emperor tiles', $failures, $checks);
-assert_true(count(ForumBoard::EMPEROR_STACK_POSITION) === 2, 'stack position has x and y', $failures, $checks);
+assert_true(count(ForumArea::EMPEROR_TILES) === 8, 'there are 8 emperor tiles', $failures, $checks);
+assert_true(ForumArea::EMPEROR_TILES_TOTAL === count(ForumArea::EMPEROR_TILES), 'EMPEROR_TILES_TOTAL matches the number of emperor tiles', $failures, $checks);
+assert_true(count(ForumArea::EMPEROR_STACK_POSITION) === 2, 'stack position has x and y', $failures, $checks);
 
 $empIds = [];
 $empCellsOk = true;
-foreach (ForumBoard::EMPEROR_TILES as $t) {
+foreach (ForumArea::EMPEROR_TILES as $t) {
     $empIds[] = $t['id'];
-    if ($t['spriteCol'] < 0 || $t['spriteCol'] >= ForumBoard::SPRITE_COLS) {
+    if ($t['spriteCol'] < 0 || $t['spriteCol'] >= ForumArea::SPRITE_COLS) {
         $empCellsOk = false;
     }
-    if ($t['spriteRow'] < 0 || $t['spriteRow'] >= ForumBoard::SPRITE_ROWS) {
+    if ($t['spriteRow'] < 0 || $t['spriteRow'] >= ForumArea::SPRITE_ROWS) {
         $empCellsOk = false;
     }
 }
@@ -287,7 +287,7 @@ $N2 = 200;
 $permOk = true;
 $seenOrders = [];
 for ($i = 0; $i < $N2; $i++) {
-    $order = ForumBoard::buildRandomEmperorOrder();
+    $order = ForumArea::buildRandomEmperorOrder();
     if (count($order) !== 8) { $permOk = false; break; }
     if (count(array_unique($order)) !== 8) { $permOk = false; break; }
     if ($order !== $empIds && array_diff($order, $empIds) !== [] && array_diff($empIds, $order) !== []) {
@@ -302,8 +302,8 @@ assert_true(count($seenOrders) >= 20, "emperor shuffle produces variety (saw " .
 
 // emperorStackPlacement: one entry per tile in the order, top first, each with
 // its stack position (0 = top) and the sprite cell for its background-position.
-$ord = ForumBoard::buildRandomEmperorOrder();
-$stack = ForumBoard::emperorStackPlacement($ord);
+$ord = ForumArea::buildRandomEmperorOrder();
+$stack = ForumArea::emperorStackPlacement($ord);
 assert_true(count($stack) === count($ord), 'emperorStackPlacement has one entry per tile in the order', $failures, $checks);
 $stackOk = true;
 $stackIds = [];
@@ -314,8 +314,8 @@ for ($i = 0; $i < count($stack); $i++) {
     $stackIds[] = (string)$s['id'];
     // the sprite cell must match the tile's own cell in the 4x2 sprite
     $tile = null;
-    foreach (ForumBoard::EMPEROR_TILES as $t) { if ($t['id'] === $s['id']) { $tile = $t; break; } }
-    $sprite = ForumBoard::spritePosition((int)$tile['spriteCol'], (int)$tile['spriteRow']);
+    foreach (ForumArea::EMPEROR_TILES as $t) { if ($t['id'] === $s['id']) { $tile = $t; break; } }
+    $sprite = ForumArea::spritePosition((int)$tile['spriteCol'], (int)$tile['spriteRow']);
     if (abs((float)$s['bgPosX'] - (float)$sprite['x']) > 1e-6 || abs((float)$s['bgPosY'] - (float)$sprite['y']) > 1e-6) { $stackOk = false; break; }
 }
 assert_true($stackOk, 'emperorStackPlacement positions and sprite cells are correct', $failures, $checks);
@@ -323,7 +323,7 @@ assert_true(count($stackIds) === count(array_unique($stackIds)), 'emperorStackPl
 
 // buildEmperorStackInsertValues: one 4-field tuple per tile, in stack order:
 //   (stack_position, emperor_id_str, bg_pos_x, bg_pos_y)
-$sqlStack = ForumBoard::buildEmperorStackInsertValues($stack);
+$sqlStack = ForumArea::buildEmperorStackInsertValues($stack);
 $stackTuples = preg_match_all("/\(([^()]*)\)/", $sqlStack, $sm) ? $sm[1] : [];
 assert_true(count($stackTuples) === count($stack), "stack SQL has one tuple per tile (got " . count($stackTuples) . ")", $failures, $checks);
 $stackTupOk = true;
@@ -354,10 +354,10 @@ assert_true($allStackRefs, 'stack SQL references every tile id', $failures, $che
 
 // A sliced (standard 5-tile) stack still builds correctly, mirroring the
 // variant-aware starting stack size (Game::setupEmperorStack).
-$stack5 = ForumBoard::emperorStackPlacement(array_slice($ord, 0, 5));
+$stack5 = ForumArea::emperorStackPlacement(array_slice($ord, 0, 5));
 assert_true(count($stack5) === 5, 'sliced 5-tile stack has 5 entries', $failures, $checks);
 assert_true((int)$stack5[0]['position'] === 0 && (int)$stack5[4]['position'] === 4, 'sliced stack positions are 0..4', $failures, $checks);
-$sql5 = ForumBoard::buildEmperorStackInsertValues($stack5);
+$sql5 = ForumArea::buildEmperorStackInsertValues($stack5);
 assert_true(substr_count($sql5, "),(") + 1 === 5, 'sliced stack SQL has 5 tuples', $failures, $checks);
 
 // ---------------------------------------------------------------------------

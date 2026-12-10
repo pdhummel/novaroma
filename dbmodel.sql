@@ -33,11 +33,11 @@
 
 -- Forum action tiles (the 8 actions placed randomly each game)
 --
--- The board layout / placement is computed by Bga\Games\NovaRoma\ForumBoard:
+-- The board layout / placement is computed by Bga\Games\NovaRoma\ForumArea:
 --   - each action is assigned a random board slot (0-7) at game start
---   - left/top are the % coordinates of that slot (from ForumBoard::SLOTS)
+--   - left/top are the % coordinates of that slot (from ForumArea::SLOTS)
 --   - bg_pos_x/bg_pos_y are the % background-position of the action's cell in the
---     4x2 action-tiles sprite (from ForumBoard::spritePosition())
+--     4x2 action-tiles sprite (from ForumArea::spritePosition())
 -- The front end (Game.js) renders these values directly, so the DOM always
 -- matches the backend representation exactly.
 CREATE TABLE IF NOT EXISTS `forum_action` (
@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS `forum_action` (
 -- variant stores all 8 and reshuffles when exhausted (see
 -- Game::setupEmperorStack and Game::startingEmperorStackSize).
 --
--- Columns match ForumBoard::emperorStackPlacement() and the INSERT in
+-- Columns match ForumArea::emperorStackPlacement() and the INSERT in
 -- Game::setupEmperorStack():
 --   stack_position: order in the stack (0 = top, revealed first)
 --   emperor_id_str: DOM id of the tile, e.g. 'emperor-3'

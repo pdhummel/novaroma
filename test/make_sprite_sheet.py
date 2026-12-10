@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Slice img/action-tiles.png into its 4x2 sprite cells and lay them out in
-ForumBoard action order with labels. This is a visual proof that:
+ForumArea action order with labels. This is a visual proof that:
   - the sprite is a clean 4x2 grid, and
   - each action maps to the correct cell (the same mapping the CSS
     background-position formula in novaroma.css relies on).
@@ -18,7 +18,7 @@ W, H = im.size
 COLS, ROWS = 4, 2
 cw, ch = W // COLS, H // ROWS
 
-# Action order matches ForumBoard::TILES (row-major over the 4x2 sprite).
+# Action order matches ForumArea::TILES (row-major over the 4x2 sprite).
 actions = [
     ("Recruit", 0, 0), ("Build", 1, 0), ("Produce", 2, 0), ("Sail", 3, 0),
     ("Race", 0, 1), ("Petition", 1, 1), ("Trade", 2, 1), ("Upgrade", 3, 1),
