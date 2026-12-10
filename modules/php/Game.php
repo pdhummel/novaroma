@@ -82,28 +82,31 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
-     * Setup the top Emperor tile at game start.
+     * Setup the Emperor tile stack at game start.
      *
-     * The Emperor tiles are shuffled (buildRandomEmperorOrder) and the top of
-     * the stack (first in the shuffled order) is the one displayed in the top
-     * right corner of the Forum Area (EMPEROR_STACK_POSITION).
+     * The Emperor tiles are shuffled (buildRandomEmperorOrder) and the top
+     * $size tiles of the shuffle become this game's stack (a random $size
+     * subset in random order); the rest return to the box. The whole shuffled
+     * order is persisted (emperor_stack) so the game can reveal one tile per
+     * round and show the next top tile as the stack shrinks (Emperor Phase).
      *
-     * The number of tiles placed in the stack is variant-aware
-     * (startingEmperorStackSize): 5 for a standard game, all 8 for Solo. That
-     * count is stored as emperor_stack_count and decremented one per round as
-     * the Emperor Phase reveals the next tile.
+     * The stack size is variant-aware (startingEmperorStackSize): 5 for a
+     * standard game (one tile per round, 5 rounds), all 8 for Solo (reshuffled
+     * when exhausted). Every tile starts unrevealed; the remaining-stack count
+     * shown in the top-tile hover text is the number of unrevealed rows.
      *
      * @return void
      */
-    private function setupEmperorTop(): void
+    private function setupEmperorStack(): void
     {
-        $order = ForumBoard::buildRandomEmperorOrder();
-        $placement = ForumBoard::topEmperorPlacement($order, $this->startingEmperorStackSize());
+        $size = $this->startingEmperorStackSize();
+        $order = array_slice(ForumBoard::buildRandomEmperorOrder(), 0, $size);
+        $placement = ForumBoard::emperorStackPlacement($order);
 
         static::DbQuery(
             sprintf(
-                "INSERT INTO emperor_top (emperor_id_str, emperor_left, emperor_top, emperor_stack_count, bg_pos_x, bg_pos_y) VALUES %s",
-                ForumBoard::buildEmperorTopInsertValues($placement)
+                "INSERT INTO emperor_stack (stack_position, emperor_id_str, bg_pos_x, bg_pos_y) VALUES %s",
+                ForumBoard::buildEmperorStackInsertValues($placement)
             )
         );
     }
@@ -117,10 +120,10 @@ class Game extends \Bga\GameFramework\Table
      *   - Solo                                  : all EMPEROR_TILES_TOTAL
      *     (8) tiles, reshuffled when exhausted (see rulebook Solo rules).
      *
-     * The returned value is the number of tiles REMAINING in the stack at
-     * game start. It is stored in emperor_top (emperor_stack_count) and is
-     * decremented one per round as the Emperor Phase reveals a new tile, so
-     * the top-tile hover text always reflects the remaining stack size.
+     * The returned value is the number of tiles placed in the stack at game
+     * start. All tiles start unrevealed in emperor_stack; the remaining-stack
+     * count shown in the top-tile hover text is the number of unrevealed rows,
+     * which decreases one per round as the Emperor Phase reveals a new tile.
      *
      * @return int
      */
@@ -132,55 +135,73 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
-     * Get the current top Emperor tile placement.
+     * Get the current top Emperor tile placement for the front end.
+     *
+     * The top tile is the first (lowest stack_position) tile in the persisted
+     * stack that has not yet been revealed; the count is how many tiles remain
+     * unrevealed. Both are derived from the full stack (emperor_stack), so the
+     * front-end contract (gamedatas.emperorTopTile) is unchanged while the
+     * underlying storage holds the entire shuffled order.
      *
      * @return array{id: string, left: float, top: float, count: int, bgPosX: float, bgPosY: float}|null
      */
     public function getEmperorTopTile(): array
     {
+        // The current top tile is the first (lowest stack_position) tile that
+        // has not yet been revealed; `remaining` is how many tiles are still
+        // unrevealed (the hover-text count). Both come from one query over the
+        // full persisted stack (emperor_stack).
         $rows = $this->getCollectionFromDb(
-            "SELECT emperor_id_str, emperor_left, emperor_top, emperor_stack_count, bg_pos_x, bg_pos_y " .
-            "FROM emperor_top"
+            "SELECT s.emperor_id_str, s.bg_pos_x, s.bg_pos_y, " .
+            "(SELECT COUNT(*) FROM emperor_stack WHERE revealed = 0) AS remaining " .
+            "FROM emperor_stack s WHERE s.revealed = 0 " .
+            "ORDER BY s.stack_position ASC LIMIT 1"
         );
-
-        // Normalize $rows to a single row. getCollectionFromDb may return
-        // a list of rows, an assoc of rows keyed by the first column,
-        // or a single row (associative).
-        $row = null;
-        if (is_array($rows)) {
-            if (array_is_list($rows)) {
-                $row = $rows[0] ?? null;
-            } else {
-                // If the values are rows, take the first row;
-                // otherwise $rows is the single row itself.
-                $isMapOfRows = false;
-                foreach ($rows as $v) {
-                    if (is_array($v)) { $isMapOfRows = true; break; }
-                }
-                if ($isMapOfRows) {
-                    foreach ($rows as $v) {
-                        if (is_array($v)) { $row = $v; break; }
-                    }
-                } else {
-                    $row = $rows;
-                }
-            }
-        }
-
+        $row = $this->firstRow($rows);
         if ($row === null) {
             return null;
         }
 
-        // Coerce numeric fields to floats (the DB returns strings) so the JSON
-        // sent to the front end carries real numbers, matching ForumBoard.
+        // The displayed tile sits at the fixed stack position
+        // (EMPEROR_STACK_POSITION); only the sprite cell is per-tile. Coerce
+        // numerics to floats so the JSON sent to the front end carries real
+        // numbers, matching ForumBoard.
         return [
             'id'     => (string)$row['emperor_id_str'],
-            'left'   => (float)$row['emperor_left'],
-            'top'    => (float)$row['emperor_top'],
-            'count'  => (int)$row['emperor_stack_count'],
+            'left'   => (float) ForumBoard::EMPEROR_STACK_POSITION['x'],
+            'top'    => (float) ForumBoard::EMPEROR_STACK_POSITION['y'],
+            'count'  => (int)$row['remaining'],
             'bgPosX' => (float)$row['bg_pos_x'],
             'bgPosY' => (float)$row['bg_pos_y'],
         ];
+    }
+
+    /**
+     * Normalize a getCollectionFromDb result to its first row (or null).
+     *
+     * getCollectionFromDb may return a numerically-indexed list of rows, an
+     * associative array of rows keyed by the first column, or a single
+     * associative row. This returns the first row in all cases, or null when
+     * the result is empty.
+     *
+     * @param mixed $rows
+     * @return array<string, mixed>|null
+     */
+    private function firstRow($rows): ?array
+    {
+        if (!is_array($rows)) {
+            return null;
+        }
+        if (array_is_list($rows)) {
+            return $rows[0] ?? null;
+        }
+        // Associative: either a map of rows (values are arrays) or a single row.
+        foreach ($rows as $v) {
+            if (is_array($v)) {
+                return $v;
+            }
+        }
+        return $rows;
     }
 
     /**
@@ -384,8 +405,8 @@ class Game extends \Bga\GameFramework\Table
         // Setup Forum board with random tile placement
         $this->setupForumBoard();
 
-        // Setup the top Emperor tile (shuffled stack, shown at the stack position)
-        $this->setupEmperorTop();
+        // Setup the Emperor tile stack (full shuffled order, top shown at the stack position)
+        $this->setupEmperorStack();
 
         // TODO: Setup the initial game situation here.
 

@@ -115,9 +115,7 @@ class ForumBoard
      * NOTE: this is the total tile count, NOT the starting stack size. The
      * number of tiles shuffled into the stack at game start depends on the
      * variant (see Game::startingEmperorStackSize): 5 for a standard game,
-     * all EMPEROR_TILES_TOTAL for Solo. It is also the default $count for
-     * topEmperorPlacement (the full stack), which is what the hover text
-     * shows before any tiles are drawn.
+     * all EMPEROR_TILES_TOTAL for Solo (which reshuffles when exhausted).
      */
     public const EMPEROR_TILES_TOTAL = 8;
 
@@ -265,27 +263,34 @@ class ForumBoard
     }
 
     /**
-     * Build the placement record for the top Emperor tile (first in the
-     * given order). The tile is displayed at the stack position
-     * (EMPEROR_STACK_POSITION), using its sprite cell for the
-     * background-position.
+     * Build the full shuffled Emperor stack placement.
      *
-     * The $count is the number of Emperor tiles remaining in the stack; it
-     * defaults to the full stack (EMPEROR_TILES_TOTAL) so the hover text
-     * shows the total before any tiles are drawn. The caller passes the
-     * variant-aware starting count (see Game::startingEmperorStackSize); the
-     * count is stored alongside the top tile and decremented as tiles are
-     * drawn (Emperor Phase).
+     * One entry per tile in the stack, top first, each carrying:
+     *   - position: its order in the stack (0 = top, revealed first);
+     *   - id:       the tile's DOM id;
+     *   - bgPosX / bgPosY: the sprite cell for its background-position.
      *
-     * @param array<int, string> $order result of buildRandomEmperorOrder()
-     * @param int $count tiles remaining in the stack (defaults to the full stack)
-     * @return array{id: string, left: float, top: float, count: int, bgPosX: float, bgPosY: float}
+     * All tiles start unrevealed (the `revealed` flag in the emperor_stack
+     * table defaults to 0); the Emperor Phase later flips it as it reveals the
+     * next tile, and the remaining-stack count is the number of unrevealed rows.
+     *
+     * @param array<int, string> $order shuffled tile ids, top of the stack first
+     *   (e.g. array_slice(buildRandomEmperorOrder(), 0, $stackSize))
+     * @return array<int, array{position: int, id: string, bgPosX: float, bgPosY: float}>
      */
-    public static function topEmperorPlacement(array $order, int $count = self::EMPEROR_TILES_TOTAL): array
+    public static function emperorStackPlacement(array $order): array
     {
-        $id = (string)($order[0] ?? '');
-        $placement = self::emperorPlacement($id);
-        $placement['count'] = $count;
+        $placement = [];
+        $position = 0;
+        foreach ($order as $id) {
+            $tile = self::emperorPlacement((string)$id);
+            $placement[] = [
+                'position' => $position++,
+                'id'       => $tile['id'],
+                'bgPosX'   => $tile['bgPosX'],
+                'bgPosY'   => $tile['bgPosY'],
+            ];
+        }
         return $placement;
     }
 
@@ -314,23 +319,31 @@ class ForumBoard
     }
 
     /**
-     * Build the SQL VALUES list for the `emperor_top` table from the top
-     * Emperor tile placement (a single record).
+     * Build the SQL VALUES list for the `emperor_stack` table from a full
+     * stack placement (emperorStackPlacement): one tuple per tile, in stack
+     * order.
      *
-     * @param array{id: string, left: float, top: float, count: int, bgPosX: float, bgPosY: float} $placement
-     * @return string e.g. "('emperor-3',64,36.6,8,33.33,0)"
+     * Column order MUST match the INSERT in Game::setupEmperorStack():
+     *   stack_position, emperor_id_str, bg_pos_x, bg_pos_y
+     * (the `revealed` flag is omitted; it defaults to 0 in the schema, so
+     * every tile starts unrevealed.)
+     *
+     * @param array<int, array{position: int, id: string, bgPosX: float, bgPosY: float}> $placement
+     * @return string e.g. "(0,'emperor-3',33.33,0),(1,'emperor-1',66.67,0)"
      */
-    public static function buildEmperorTopInsertValues(array $placement): string
+    public static function buildEmperorStackInsertValues(array $placement): string
     {
-        return sprintf(
-            "('%s', %s, %s, %d, %s, %s)",
-            $placement['id'],
-            self::num($placement['left']),
-            self::num($placement['top']),
-            $placement['count'],
-            self::num($placement['bgPosX']),
-            self::num($placement['bgPosY']),
-        );
+        $values = [];
+        foreach ($placement as $p) {
+            $values[] = sprintf(
+                "(%d, '%s', %s, %s)",
+                (int)$p['position'],
+                $p['id'],
+                self::num((float)$p['bgPosX']),
+                self::num((float)$p['bgPosY']),
+            );
+        }
+        return implode(',', $values);
     }
 
     /**

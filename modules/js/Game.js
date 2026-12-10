@@ -41,7 +41,7 @@
  */
 /**
  * The top Emperor tile as produced by the backend
- * (ForumBoard::topEmperorPlacement).
+ * (Game::getEmperorTopTile, derived from the persisted emperor_stack table).
  *
  * @typedef {Object} EmperorTopTile
  * @property {string} id       DOM id, e.g. "emperor-3"
@@ -289,9 +289,9 @@ export class Game {
      * stack) at its stack position in the top right corner of the Forum
      * Area.
      *
-     * The backend (ForumBoard::topEmperorPlacement) sends the placement of
-     * the top tile: { id, left, top, bgPosX, bgPosY }. The front end only
-     * renders it; it does not decide anything.
+     * The backend (Game::getEmperorTopTile, from the emperor_stack table) sends
+     * the placement of the current top tile: { id, left, top, count, bgPosX,
+     * bgPosY }. The front end only renders it; it does not decide anything.
      */
     setupEmperorTop() {
         const board = document.getElementById('nr-board');
@@ -301,7 +301,7 @@ export class Game {
 
         const tile = (this.gamedatas && this.gamedatas.emperorTopTile) || null;
         if (!tile) {
-            // No emperor top tile (e.g. the emperor_top table has not been
+            // No emperor top tile (e.g. the emperor_stack table has not been
             // created for this table). Log so it is visible during development.
             console.warn('setupEmperorTop: no emperorTopTile in gamedatas; Emperor Area left empty.');
             return;

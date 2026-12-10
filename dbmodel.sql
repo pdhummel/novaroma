@@ -55,24 +55,31 @@ CREATE TABLE IF NOT EXISTS `forum_action` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;
 
 
--- Top Emperor tile (the top of the shuffled Emperor tile stack).
--- The 8 Emperor tiles are shuffled at setup; the top of the stack
--- (first in the shuffled order) is the one displayed in the top right
--- corner of the Forum Area (beside the Action tiles).
+-- Full shuffled Emperor tile stack.
+-- The Emperor tiles are shuffled at setup. This table persists the ENTIRE
+-- stack order (top first) so the game can reveal one tile per round and show
+-- the next top tile as the stack shrinks (see the Emperor Phase).
 --
--- Columns match ForumBoard::topEmperorPlacement():
+-- Standard / 2-player games store 5 tiles (one per round, 5 rounds). The Solo
+-- variant stores all 8 and reshuffles when exhausted (see
+-- Game::setupEmperorStack and Game::startingEmperorStackSize).
+--
+-- Columns match ForumBoard::emperorStackPlacement() and the INSERT in
+-- Game::setupEmperorStack():
+--   stack_position: order in the stack (0 = top, revealed first)
 --   emperor_id_str: DOM id of the tile, e.g. 'emperor-3'
---   emperor_left / emperor_top: stack position, % of board (EMPEROR_STACK_POSITION)
---   emperor_stack_count: tiles left in the stack, shown in the top tile hover text
 --   bg_pos_x / bg_pos_y: sprite background-position of the tile's cell
-CREATE TABLE IF NOT EXISTS `emperor_top` (
-  `emperor_id`   INT UNSIGNED NOT NULL AUTO_INCREMENT,
+--   revealed: 1 once the tile has been revealed as the Emperor for a round
+--     (0 at setup, set later by the Emperor Phase). The remaining-stack count
+--     shown in the top-tile hover text is the number of rows with revealed = 0.
+CREATE TABLE IF NOT EXISTS `emperor_stack` (
+  `emperor_id`     INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `stack_position` TINYINT UNSIGNED NOT NULL COMMENT 'Order in the shuffled stack (0 = top, revealed first)',
   `emperor_id_str` VARCHAR(32) NOT NULL COMMENT 'DOM id, e.g. emperor-3',
-  `emperor_left` FLOAT NOT NULL COMMENT 'Stack X position, % of board',
-  `emperor_top`  FLOAT NOT NULL COMMENT 'Stack Y position, % of board',
-  `emperor_stack_count` INT UNSIGNED NOT NULL DEFAULT 8 COMMENT 'Number of Emperor tiles remaining in the stack (shown in the top tile hover text)',
-  `bg_pos_x`    FLOAT NOT NULL DEFAULT 0 COMMENT 'Sprite background-position X, %',
-  `bg_pos_y`    FLOAT NOT NULL DEFAULT 0 COMMENT 'Sprite background-position Y, %',
+  `bg_pos_x`       FLOAT NOT NULL DEFAULT 0 COMMENT 'Sprite background-position X, %',
+  `bg_pos_y`       FLOAT NOT NULL DEFAULT 0 COMMENT 'Sprite background-position Y, %',
+  `revealed`       TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '1 once revealed as the Emperor tile for a round',
   PRIMARY KEY (`emperor_id`),
-  UNIQUE KEY `uq_emperor_top_id_str` (`emperor_id_str`)
+  UNIQUE KEY `uq_emperor_stack_position` (`stack_position`),
+  UNIQUE KEY `uq_emperor_stack_id_str` (`emperor_id_str`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;

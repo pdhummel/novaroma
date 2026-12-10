@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Nova Roma — Forum Area action tiles (backend-driven render test)</title>
+<style>
+    /* Mirror the real board + tile CSS from novaroma.css */
+    #nr-board {
+        position: relative;
+        width: 100%;
+        max-width: 950px;
+        aspect-ratio: 1 / 1;
+        margin: 0 auto;
+        background-color: #dddddd; /* stand-in for NR_Main_board_assembly_TTS.jpg */
+    }
+    /* Base tile style ONLY — no per-action left/top/background-position (the
+       backend decides those, exactly like the real novaroma.css). */
+    .nr-action-tile {
+        position: absolute;
+        cursor: pointer;
+        width: 4.5%;
+        height: 4.4%;
+        background-image: url('img/action-tiles.png');
+        background-size: 400% 200%;
+        background-repeat: no-repeat;
+    }
+    /* Test-only overlays so the screenshot is unambiguous. These are NOT part of
+       the real game CSS; they only label/outline what the backend data produced. */
+    .nr-action-tile {
+        outline: 1px solid #e11;
+        outline-offset: -1px;
+        box-shadow: 0 0 0 1px #fff;
+    }
+    .nr-action-tile .label {
+        position: absolute;
+        left: 0;
+        top: -14px;
+        width: 100%;
+        text-align: center;
+        font: 11px/1.2 monospace;
+        color: #111;
+        white-space: nowrap;
+        pointer-events: none;
+    }
+    body { font-family: sans-serif; margin: 12px; color: #222; }
+    .legend { max-width: 950px; margin: 8px auto; font: 12px/1.4 monospace; }
+    .legend table { border-collapse: collapse; }
+    .legend td, .legend th { border: 1px solid #aaa; padding: 2px 6px; }
+</style>
+</head>
+<body>
+    <h3>Forum Area — action tiles rendered from backend placement</h3>
+    <p>Left/top and background-position are applied inline from <code>PLACEMENT</code>
+       (a sample of <code>ForumBoard::buildRandomPlacement()</code>), exactly as
+       <code>Game.js setupActionTiles()</code> does. Each tile's label shows its
+       action name; the red outline is a test overlay.</p>
+
+    <div id="nr-board"></div>
+
+    <div class="legend">
+        <table id="legend-table"></table>
+    </div>
+
+<script>
+// ---- Sample payload: a ForumBoard::buildRandomPlacement() result. ----
+// Regenerate with:
+//   php -r 'require "modules/php/ForumBoard.php"; use Bga\Games\NovaRoma\ForumBoard;
+//           echo json_encode(ForumBoard::buildRandomPlacement());'
+const PLACEMENT = [
+    { "actionId": "action-recruit",  "actionName": "Recruit",  "slotId": 6, "left": 64,   "top": 54.2, "bgPosX": 0,     "bgPosY": 0 },
+    { "actionId": "action-build",    "actionName": "Build",    "slotId": 5, "left": 64,   "top": 48.6, "bgPosX": 33.33, "bgPosY": 0 },
+    { "actionId": "action-produce",  "actionName": "Produce",  "slotId": 4, "left": 64,   "top": 43.1, "bgPosX": 66.67, "bgPosY": 0 },
+    { "actionId": "action-sail",     "actionName": "Sail",     "slotId": 0, "left": 41.7, "top": 37.6, "bgPosX": 100,   "bgPosY": 0 },
+    { "actionId": "action-race",     "actionName": "Race",     "slotId": 2, "left": 52.9, "top": 37.6, "bgPosX": 0,     "bgPosY": 100 },
+    { "actionId": "action-petition", "actionName": "Petition", "slotId": 3, "left": 58.4, "top": 37.6, "bgPosX": 33.33, "bgPosY": 100 },
+    { "actionId": "action-trade",    "actionName": "Trade",    "slotId": 1, "left": 47.3, "top": 37.6, "bgPosX": 66.67, "bgPosY": 100 },
+    { "actionId": "action-upgrade",  "actionName": "Upgrade",  "slotId": 7, "left": 64,   "top": 59.7, "bgPosX": 100,   "bgPosY": 100 }
+];
+
+// ---- Faithful copy of Game.js setupActionTiles() DOM-building logic ----
+function setupActionTiles(placement) {
+    const board = document.getElementById('nr-board');
+    placement.forEach((p) => {
+        const el = document.createElement('div');
+        el.id = p.actionId;
+        el.className = 'nr-action-tile';
+        el.title = p.actionName;
+        el.dataset.actionName = p.actionName;
+        el.dataset.slotId = String(p.slotId);
+
+        el.style.left = `${p.left}%`;
+        el.style.top = `${p.top}%`;
+        el.style.backgroundPosition = `${p.bgPosX}% ${p.bgPosY}%`;
+
+        // Test-only label (not in the real renderer).
+        const label = document.createElement('div');
+        label.className = 'label';
+        label.textContent = p.actionName;
+        el.appendChild(label);
+
+        board.appendChild(el);
+    });
+}
+
+// ---- Legend: name -> slot + coords + sprite cell ----
+function buildLegend(placement) {
+    const rows = placement
+        .slice()
+        .sort((a, b) => a.slotId - b.slotId)
+        .map((p) =>
+            `<tr><td>${p.actionName}</td><td>slot ${p.slotId}</td>` +
+            `<td>left ${p.left}% / top ${p.top}%</td>` +
+            `<td>bg ${p.bgPosX}% / ${p.bgPosY}%</td></tr>`
+        )
+        .join('');
+    document.getElementById('legend-table').innerHTML =
+        `<tr><th>action</th><th>slot</th><th>board position</th><th>sprite cell</th></tr>` + rows;
+}
+
+setupActionTiles(PLACEMENT);
+buildLegend(PLACEMENT);
+</script>
+</body>
+</html>
