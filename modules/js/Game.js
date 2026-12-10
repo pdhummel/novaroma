@@ -40,8 +40,21 @@
  * @property {number} bgPosY     sprite background-position Y, %
  */
 /**
+ * The top Emperor tile as produced by the backend
+ * (ForumBoard::topEmperorPlacement).
+ *
+ * @typedef {Object} EmperorTopTile
+ * @property {string} id       DOM id, e.g. "emperor-3"
+ * @property {number} left     stack X position, % of board
+ * @property {number} top      stack Y position, % of board
+ * @property {number} count    number of Emperor tiles remaining in the stack
+ * @property {number} bgPosX   sprite background-position X, %
+ * @property {number} bgPosY   sprite background-position Y, %
+ */
+/**
  * @typedef {Gamedatas<NovaRomaPlayer> & {
- *   forumActionPlacement: ForumActionPlacement[]
+ *   forumActionPlacement: ForumActionPlacement[],
+ *   emperorTopTile: EmperorTopTile | null
  * }} NovaRomaGamedatas
  */
 /**
@@ -200,6 +213,9 @@ export class Game {
         // Set up action tiles in the Forum Area
         this.setupActionTiles();
 
+        // Set up the top Emperor tile (top of the shuffled Emperor stack)
+        this.setupEmperorTop();
+
         // Setup game notifications to handle (see "setupNotifications" method below)
         this.setupNotifications();
 
@@ -266,6 +282,45 @@ export class Game {
 
             board.appendChild(el);
         });
+    }
+
+    /**
+     * Render the top Emperor tile (the top of the shuffled Emperor tile
+     * stack) at its stack position in the top right corner of the Forum
+     * Area.
+     *
+     * The backend (ForumBoard::topEmperorPlacement) sends the placement of
+     * the top tile: { id, left, top, bgPosX, bgPosY }. The front end only
+     * renders it; it does not decide anything.
+     */
+    setupEmperorTop() {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return;
+        }
+
+        const tile = (this.gamedatas && this.gamedatas.emperorTopTile) || null;
+        if (!tile) {
+            // No emperor top tile (e.g. the emperor_top table has not been
+            // created for this table). Log so it is visible during development.
+            console.warn('setupEmperorTop: no emperorTopTile in gamedatas; Emperor Area left empty.');
+            return;
+        }
+
+        const el = document.createElement('div');
+        el.id = tile.id;
+        el.className = 'nr-emperor-tile';
+        // Hover text shows how many Emperor tiles are left in the stack.
+        el.title = `${tile.count} Emperor ${tile.count === 1 ? 'Tile' : 'Tiles'}`;
+
+        // Position the tile on the board (stack position from the backend).
+        el.style.left = `${tile.left}%`;
+        el.style.top = `${tile.top}%`;
+
+        // Select this tile's cell in the 4x2 emperor-tiles sprite.
+        el.style.backgroundPosition = `${tile.bgPosX}% ${tile.bgPosY}%`;
+
+        board.appendChild(el);
     }
 
     ///////////////////////////////////////////////////

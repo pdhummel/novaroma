@@ -98,5 +98,32 @@
     opacity: 0.8;
 }
 
+/* Emperor Tile CSS Sprite.
+ *
+ * The emperor tiles live in img/emperor-tiles-8.png, a 4-col x 2-row
+ * sprite (same layout as the action tiles). The per-tile position
+ * (left/top) and the per-tile sprite cell (background-position) are
+ * applied as INLINE styles by Game.js setupEmperorTop(), which reads
+ * them from the backend (gamedatas.emperorTopTile, produced by
+ * ForumBoard::topEmperorPlacement). Do NOT hardcode left/top/
+ * background-position per emperor id in CSS - the backend decides them.
+ */
+.nr-emperor-tile {
+    position: absolute;
+    cursor: pointer;
+    width: 4.5%;
+    height: 4.4%;
+    background-image: url('img/emperor-tiles-8.png');
+    background-size: 400% 200%;  /* 4 columns x 100%, 2 rows x 100% */
+    background-repeat: no-repeat;
+}
+
+/* On hover, show a larger view of the Emperor tile. */
+.nr-emperor-tile:hover {
+    transform: scale(3);
+    transform-origin: center;
+    z-index: 10;
+}
+
 
 

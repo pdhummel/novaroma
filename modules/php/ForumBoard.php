@@ -79,6 +79,50 @@ class ForumBoard
         ['slotId' => 7, 'x' => 64.0, 'y' => 59.7],
     ];
 
+    /**
+     * The 8 Emperor tiles.
+     *
+     * Each tile defines:
+     *  - id:        DOM id used by the front end
+     *  - spriteCol / spriteRow: cell of img/emperor-tiles-8.png (a 4-col x
+     *                          2-row sprite) that this tile's art lives in
+     *
+     * The sprite is a clean 4x2 grid (4 tiles in the first row, 4 in the
+     * second row). The tile ids are assigned in row-major order:
+     * emperor-0..3 in sprite row 0, emperor-4..7 in sprite row 1.
+     *
+     * The tiles are shuffled at setup; the top of the stack (first in the
+     * shuffled order) is the one shown in the top right corner of the
+     * Forum Area.
+     */
+    public const EMPEROR_TILES = [
+        ['id' => 'emperor-0', 'spriteCol' => 0, 'spriteRow' => 0],
+        ['id' => 'emperor-1', 'spriteCol' => 1, 'spriteRow' => 0],
+        ['id' => 'emperor-2', 'spriteCol' => 2, 'spriteRow' => 0],
+        ['id' => 'emperor-3', 'spriteCol' => 3, 'spriteRow' => 0],
+        ['id' => 'emperor-4', 'spriteCol' => 0, 'spriteRow' => 1],
+        ['id' => 'emperor-5', 'spriteCol' => 1, 'spriteRow' => 1],
+        ['id' => 'emperor-6', 'spriteCol' => 2, 'spriteRow' => 1],
+        ['id' => 'emperor-7', 'spriteCol' => 3, 'spriteRow' => 1],
+    ];
+
+    /**
+     * Total number of Emperor tiles in the stack at game start (before any are
+     * drawn). This must stay in lock-step with EMPEROR_TILES (see the test that
+     * asserts EMPEROR_STACK_SIZE === count(EMPEROR_TILES)). It is the default
+     * stack count shown in the top tile hover text.
+     */
+    public const EMPEROR_STACK_SIZE = 8;
+
+    /**
+     * Position of the Emperor tile stack: the top right corner of the
+     * Forum Area, beside the Action tiles.
+     *
+     * The board graphic is 2048x2048. The pixel coordinates (1310, 750)
+     * convert to x=64.0, y=36.6 (% of board).
+     */
+    public const EMPEROR_STACK_POSITION = ['x' => 64.0, 'y' => 36.6];
+
     /** Columns of the action-tiles sprite. */
     public const SPRITE_COLS = 4;
     /** Rows of the action-tiles sprite. */
@@ -194,6 +238,89 @@ class ForumBoard
             );
         }
         return implode(',', $values);
+    }
+
+    /**
+     * Produce a random order of the 8 Emperor tiles.
+     *
+     * The order is the stack order (top first). Each entry is the tile id.
+     *
+     * @return array<int, string>
+     */
+    public static function buildRandomEmperorOrder(): array
+    {
+        $ids = [];
+        foreach (self::EMPEROR_TILES as $tile) {
+            $ids[] = (string)$tile['id'];
+        }
+        shuffle($ids);
+        return $ids;
+    }
+
+    /**
+     * Build the placement record for the top Emperor tile (first in the
+     * given order). The tile is displayed at the stack position
+     * (EMPEROR_STACK_POSITION), using its sprite cell for the
+     * background-position.
+     *
+     * The $count is the number of Emperor tiles remaining in the stack; it
+     * defaults to the full stack so the hover text shows the total. It is
+     * stored alongside the top tile and decremented as tiles are drawn.
+     *
+     * @param array<int, string> $order result of buildRandomEmperorOrder()
+     * @param int $count tiles remaining in the stack (defaults to all 8)
+     * @return array{id: string, left: float, top: float, count: int, bgPosX: float, bgPosY: float}
+     */
+    public static function topEmperorPlacement(array $order, int $count = self::EMPEROR_STACK_SIZE): array
+    {
+        $id = (string)($order[0] ?? '');
+        $placement = self::emperorPlacement($id);
+        $placement['count'] = $count;
+        return $placement;
+    }
+
+    /**
+     * Placement record of a single Emperor tile: displayed at the stack
+     * position, with the sprite cell of the tile for the background-position.
+     *
+     * @param string $id Emperor tile id, e.g. 'emperor-3'
+     * @return array{id: string, left: float, top: float, bgPosX: float, bgPosY: float}
+     */
+    public static function emperorPlacement(string $id): array
+    {
+        foreach (self::EMPEROR_TILES as $tile) {
+            if ((string)$tile['id'] === $id) {
+                $sprite = self::spritePosition((int)$tile['spriteCol'], (int)$tile['spriteRow']);
+                return [
+                    'id'     => $id,
+                    'left'   => (float)self::EMPEROR_STACK_POSITION['x'],
+                    'top'    => (float)self::EMPEROR_STACK_POSITION['y'],
+                    'bgPosX' => (float)$sprite['x'],
+                    'bgPosY' => (float)$sprite['y'],
+                ];
+            }
+        }
+        throw new \RuntimeException(sprintf('Unknown Emperor tile id: %s', $id));
+    }
+
+    /**
+     * Build the SQL VALUES list for the `emperor_top` table from the top
+     * Emperor tile placement (a single record).
+     *
+     * @param array{id: string, left: float, top: float, count: int, bgPosX: float, bgPosY: float} $placement
+     * @return string e.g. "('emperor-3',64,36.6,8,33.33,0)"
+     */
+    public static function buildEmperorTopInsertValues(array $placement): string
+    {
+        return sprintf(
+            "('%s', %s, %s, %d, %s, %s)",
+            $placement['id'],
+            self::num($placement['left']),
+            self::num($placement['top']),
+            $placement['count'],
+            self::num($placement['bgPosX']),
+            self::num($placement['bgPosY']),
+        );
     }
 
     /**

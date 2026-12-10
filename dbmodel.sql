@@ -53,3 +53,26 @@ CREATE TABLE IF NOT EXISTS `forum_action` (
   UNIQUE KEY `uq_forum_action_id_str` (`action_id_str`),
   UNIQUE KEY `uq_forum_action_slot` (`slot_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;
+
+
+-- Top Emperor tile (the top of the shuffled Emperor tile stack).
+-- The 8 Emperor tiles are shuffled at setup; the top of the stack
+-- (first in the shuffled order) is the one displayed in the top right
+-- corner of the Forum Area (beside the Action tiles).
+--
+-- Columns match ForumBoard::topEmperorPlacement():
+--   emperor_id_str: DOM id of the tile, e.g. 'emperor-3'
+--   emperor_left / emperor_top: stack position, % of board (EMPEROR_STACK_POSITION)
+--   emperor_stack_count: tiles left in the stack, shown in the top tile hover text
+--   bg_pos_x / bg_pos_y: sprite background-position of the tile's cell
+CREATE TABLE IF NOT EXISTS `emperor_top` (
+  `emperor_id`   INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `emperor_id_str` VARCHAR(32) NOT NULL COMMENT 'DOM id, e.g. emperor-3',
+  `emperor_left` FLOAT NOT NULL COMMENT 'Stack X position, % of board',
+  `emperor_top`  FLOAT NOT NULL COMMENT 'Stack Y position, % of board',
+  `emperor_stack_count` INT UNSIGNED NOT NULL DEFAULT 8 COMMENT 'Number of Emperor tiles remaining in the stack (shown in the top tile hover text)',
+  `bg_pos_x`    FLOAT NOT NULL DEFAULT 0 COMMENT 'Sprite background-position X, %',
+  `bg_pos_y`    FLOAT NOT NULL DEFAULT 0 COMMENT 'Sprite background-position Y, %',
+  PRIMARY KEY (`emperor_id`),
+  UNIQUE KEY `uq_emperor_top_id_str` (`emperor_id_str`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;

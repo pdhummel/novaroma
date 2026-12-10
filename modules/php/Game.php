@@ -74,6 +74,80 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
+     * Setup the top Emperor tile at game start.
+     *
+     * The 8 Emperor tiles are shuffled (buildRandomEmperorOrder) and the
+     * top of the stack (first in the shuffled order) is the one displayed
+     * in the top right corner of the Forum Area (EMPEROR_STACK_POSITION).
+     *
+     * @return void
+     */
+    private function setupEmperorTop(): void
+    {
+        $order = ForumBoard::buildRandomEmperorOrder();
+        $placement = ForumBoard::topEmperorPlacement($order);
+
+        static::DbQuery(
+            sprintf(
+                "INSERT INTO emperor_top (emperor_id_str, emperor_left, emperor_top, emperor_stack_count, bg_pos_x, bg_pos_y) VALUES %s",
+                ForumBoard::buildEmperorTopInsertValues($placement)
+            )
+        );
+    }
+
+    /**
+     * Get the current top Emperor tile placement.
+     *
+     * @return array{id: string, left: float, top: float, count: int, bgPosX: float, bgPosY: float}|null
+     */
+    public function getEmperorTopTile(): array
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT emperor_id_str, emperor_left, emperor_top, emperor_stack_count, bg_pos_x, bg_pos_y " .
+            "FROM emperor_top"
+        );
+
+        // Normalize $rows to a single row. getCollectionFromDb may return
+        // a list of rows, an assoc of rows keyed by the first column,
+        // or a single row (associative).
+        $row = null;
+        if (is_array($rows)) {
+            if (array_is_list($rows)) {
+                $row = $rows[0] ?? null;
+            } else {
+                // If the values are rows, take the first row;
+                // otherwise $rows is the single row itself.
+                $isMapOfRows = false;
+                foreach ($rows as $v) {
+                    if (is_array($v)) { $isMapOfRows = true; break; }
+                }
+                if ($isMapOfRows) {
+                    foreach ($rows as $v) {
+                        if (is_array($v)) { $row = $v; break; }
+                    }
+                } else {
+                    $row = $rows;
+                }
+            }
+        }
+
+        if ($row === null) {
+            return null;
+        }
+
+        // Coerce numeric fields to floats (the DB returns strings) so the JSON
+        // sent to the front end carries real numbers, matching ForumBoard.
+        return [
+            'id'     => (string)$row['emperor_id_str'],
+            'left'   => (float)$row['emperor_left'],
+            'top'    => (float)$row['emperor_top'],
+            'count'  => (int)$row['emperor_stack_count'],
+            'bgPosX' => (float)$row['bg_pos_x'],
+            'bgPosY' => (float)$row['bg_pos_y'],
+        ];
+    }
+
+    /**
      * Get the current Forum board state: the action tile occupying each slot.
      *
      * Ordered by slot so the front end renders tiles in a stable order.
@@ -85,8 +159,7 @@ class Game extends \Bga\GameFramework\Table
     public function getForumBoardState(): array
     {
         $rows = $this->getCollectionFromDb(
-            "SELECT action_id_str AS actionId, action_name AS actionName, slot_id AS slotId, " .
-            "action_left AS `left`, action_top AS `top`, bg_pos_x AS bgPosX, bg_pos_y AS bgPosY " .
+            "SELECT action_id_str, action_name, slot_id, action_left, action_top, bg_pos_x, bg_pos_y " .
             "FROM forum_action ORDER BY slot_id"
         );
 
@@ -95,13 +168,13 @@ class Game extends \Bga\GameFramework\Table
         $placement = [];
         foreach ($rows as $row) {
             $placement[] = [
-                'actionId'   => (string)$row['actionId'],
-                'actionName' => (string)$row['actionName'],
-                'slotId'     => (int)$row['slotId'],
-                'left'       => (float)$row['left'],
-                'top'        => (float)$row['top'],
-                'bgPosX'     => (float)$row['bgPosX'],
-                'bgPosY'     => (float)$row['bgPosY'],
+                'actionId'   => (string)$row['action_id_str'],
+                'actionName' => (string)$row['action_name'],
+                'slotId'     => (int)$row['slot_id'],
+                'left'       => (float)$row['action_left'],
+                'top'        => (float)$row['action_top'],
+                'bgPosX'     => (float)$row['bg_pos_x'],
+                'bgPosY'     => (float)$row['bg_pos_y'],
             ];
         }
 
@@ -218,6 +291,9 @@ class Game extends \Bga\GameFramework\Table
         // Get Forum board state (randomly placed action tiles)
         $result["forumActionPlacement"] = $this->getForumBoardState();
 
+        // Get the top Emperor tile (randomly shuffled stack)
+        $result["emperorTopTile"] = $this->getEmperorTopTile();
+
         // TODO: Gather all information about current game situation (visible by player $currentPlayerId).
 
         return $result;
@@ -271,6 +347,9 @@ class Game extends \Bga\GameFramework\Table
 
         // Setup Forum board with random tile placement
         $this->setupForumBoard();
+
+        // Setup the top Emperor tile (shuffled stack, shown at the stack position)
+        $this->setupEmperorTop();
 
         // TODO: Setup the initial game situation here.
 
