@@ -83,3 +83,26 @@ CREATE TABLE IF NOT EXISTS `emperor_stack` (
   UNIQUE KEY `uq_emperor_stack_position` (`stack_position`),
   UNIQUE KEY `uq_emperor_stack_id_str` (`emperor_id_str`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;
+
+
+-- Player resources (each player's Estate Board state).
+--
+-- Every player tracks the resources on their Estate Board: the five goods
+-- (each capped at 5, excess is wasted), a coin pile, an influence level (capped
+-- at 8, anything over 8 is converted to 1 coin each), the Artisans currently
+-- held, and the Patrician tokens still in their personal supply (3 at setup,
+-- placed on the Forum and recalled in Cleanup each round).
+--
+-- Defaults: goods/coins/influence/artisans start at 0, Patricians start at 3.
+-- The starting coin amounts depend on turn order and are set per player in
+-- Game::setupNewGame (rulebook setup step 19: 3/4/5/6 coins for the 1st through
+-- 4th players, clockwise from the First Player Token holder).
+ALTER TABLE `player` ADD `player_wheat`      TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Wheat goods (0-5)';
+ALTER TABLE `player` ADD `player_wine`       TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Wine goods (0-5)';
+ALTER TABLE `player` ADD `player_stone`      TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Stone goods (0-5)';
+ALTER TABLE `player` ADD `player_wood`       TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Wood goods (0-5)';
+ALTER TABLE `player` ADD `player_horse`      TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Horse goods (0-5)';
+ALTER TABLE `player` ADD `player_coins`      SMALLINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Coins in the player pile';
+ALTER TABLE `player` ADD `player_influence`  TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Influence level (0-8, over 8 becomes 1 coin each)';
+ALTER TABLE `player` ADD `player_artisans`   TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Artisans currently held';
+ALTER TABLE `player` ADD `player_patricians` TINYINT UNSIGNED NOT NULL DEFAULT 3 COMMENT 'Patrician tokens in supply (3 at setup)';

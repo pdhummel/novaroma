@@ -47,6 +47,25 @@ class Game extends \Bga\GameFramework\Table
     private const EMPEROR_STACK_STANDARD = 5;
 
     /**
+     * Number of rounds in a standard game (rulebook: "The game lasts 5 Rounds").
+     */
+    private const ROUND_COUNT = 5;
+
+    /**
+     * The three phases of each round, in order (rulebook gameplay section).
+     * Stored as the "phase" global var and exposed via getAllDatas.
+     */
+    private const PHASE_EMPEROR = 'emperor';
+    private const PHASE_FORUM   = 'forum';
+    private const PHASE_CLEANUP = 'cleanup';
+
+    /**
+     * Starting coins for the 1st/2nd/3rd/4th player (clockwise from the First
+     * Player Token holder), rulebook setup step 19.
+     */
+    private const STARTING_COINS = [3, 4, 5, 6];
+
+    /**
      * Setup the Forum board at game start.
      *
      * The 8 action tiles are placed in a random order across the 8 Forum slots
@@ -280,6 +299,39 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
+     * Initialise the global game state (round, phase, first player, ...) once
+     * at game start.
+     *
+     * Values are stored in the modern BGA globals store ($this->bga->globals),
+     * a typed JSON-backed key/value store that persists across the whole game
+     * and can hold ints, strings, booleans or arrays (unlike the legacy int-only
+     * state variables). No constructor registration is required.
+     *
+     * @param array<string, int|string|array> $vars
+     * @return void
+     */
+    private function initGameGlobalVars(array $vars): void
+    {
+        foreach ($vars as $key => $value) {
+            $this->bga->globals->set((string) $key, $value);
+        }
+    }
+
+    /**
+     * Read the global game state initialised by initGameGlobalVars.
+     *
+     * @return array{round: int, phase: string, first_player: int}
+     */
+    private function getGameGlobalVars(): array
+    {
+        return [
+            'round'        => (int) $this->bga->globals->get('round', 0),
+            'phase'        => (string) $this->bga->globals->get('phase', self::PHASE_EMPEROR),
+            'first_player' => (int) $this->bga->globals->get('first_player', 0),
+        ];
+    }
+
+    /**
      * Compute and return the current game progression.
      *
      * The number returned must be an integer between 0 and 100.
@@ -325,6 +377,49 @@ class Game extends \Bga\GameFramework\Table
 //       }
     }
 
+    /**
+     * Compute each player's starting coin amount.
+     *
+     * The First Player Token holder (the first player) takes 3 coins, and each
+     * following player in clockwise (ascending player_id) order takes one more:
+     * 4, 5, 6 for the 2nd, 3rd, 4th players (rulebook setup step 19).
+     *
+     * @param int[] $playerIds     player ids in ascending order
+     * @param int   $firstPlayerId the First Player Token holder
+     * @return array<int,int> map of player_id => starting coin count
+     */
+    private function startingCoins(array $playerIds, int $firstPlayerId): array
+    {
+        $firstIdx = array_search($firstPlayerId, $playerIds);
+        $n = count($playerIds);
+        $coins = [];
+        for ($i = 0; $i < $n; $i++) {
+            $pid = (int) $playerIds[($firstIdx + $i) % $n];
+            $coins[$pid] = self::STARTING_COINS[$i];
+        }
+        return $coins;
+    }
+
+    /**
+     * Coerce the player resource counts to integers for the front end.
+     *
+     * getCollectionFromDb returns every value as a string; the resource fields
+     * are counts, so convert them to ints. The `id` and `score` fields are left
+     * as returned by the query.
+     *
+     * @param array<int,array<string,mixed>> $players (by reference)
+     * @return void
+     */
+    private function coercePlayerResources(array &$players): void
+    {
+        $resources = ['wheat', 'wine', 'stone', 'wood', 'horse', 'coins', 'influence', 'artisans', 'patricians'];
+        foreach ($players as $id => $player) {
+            foreach ($resources as $r) {
+                $players[$id][$r] = (int) ($player[$r] ?? 0);
+            }
+        }
+    }
+
     /*
      * Gather all information about current game situation (visible by the current player).
      *
@@ -338,12 +433,26 @@ class Game extends \Bga\GameFramework\Table
         $result = [];
         // WARNING: We must only return information visible by the current player (using $currentPlayerId).
 
-        // Get information about players.
-        // NOTE: you can retrieve some extra field you added for "player" table in `dbmodel.sql` if you need it.
+        // Get information about players, including each player's resources
+        // (goods, coins, influence, artisans, patricians) added in dbmodel.sql.
         $result["players"] = $this->getCollectionFromDb(
-            "SELECT `player_id` AS `id`, `player_score` AS `score` FROM `player`"
+            "SELECT `player_id` AS `id`, `player_score` AS `score`, " .
+            "`player_wheat` AS `wheat`, `player_wine` AS `wine`, " .
+            "`player_stone` AS `stone`, `player_wood` AS `wood`, " .
+            "`player_horse` AS `horse`, `player_coins` AS `coins`, " .
+            "`player_influence` AS `influence`, `player_artisans` AS `artisans`, " .
+            "`player_patricians` AS `patricians` FROM `player`"
         );
+        $this->coercePlayerResources($result["players"]);
         $this->playerEnergy->fillResult($result);
+
+        // Global game state: round, phase, and the first player (token holder).
+        $globals = $this->getGameGlobalVars();
+        $result["global"] = [
+            'round'        => (int) ($globals['round'] ?? 0),
+            'phase'        => $globals['phase'] ?? self::PHASE_EMPEROR,
+            'first_player' => (int) ($globals['first_player'] ?? 0),
+        ];
 
         // Get Forum board state (randomly placed action tiles)
         $result["forumActionPlacement"] = $this->getForumAreaState();
@@ -351,7 +460,8 @@ class Game extends \Bga\GameFramework\Table
         // Get the top Emperor tile (randomly shuffled stack)
         $result["emperorTopTile"] = $this->getEmperorTopTile();
 
-        // TODO: Gather all information about current game situation (visible by player $currentPlayerId).
+        // TODO: Followers, ships, hippodrome tokens, mosaic and estate tiles
+        // (plus the per-turn action state) are not modelled yet.
 
         return $result;
     }
@@ -364,6 +474,13 @@ class Game extends \Bga\GameFramework\Table
     {
         $this->playerEnergy->initDb(array_keys($players), initialValue: 2);
 
+        // Randomly determine the starting (first) player, holder of the First
+        // Player Token (rulebook setup step 19). Their turn order sets the
+        // starting coins (3/4/5/6 for the 1st-4th players, clockwise).
+        $playerIds = array_keys($players);
+        $firstPlayerId = (int) $playerIds[array_rand($playerIds)];
+        $startingCoins = $this->startingCoins($playerIds, $firstPlayerId);
+
         // Set the colors of the players with HTML color code. The default below is red/green/blue/orange/brown. The
         // number of colors defined here must correspond to the maximum number of players allowed for the gams.
         $gameinfos = $this->getGameinfos();
@@ -371,20 +488,20 @@ class Game extends \Bga\GameFramework\Table
 
         foreach ($players as $player_id => $player) {
             // Now you can access both $player_id and $player array
-            $query_values[] = vsprintf("(%s, '%s', '%s')", [
+            $query_values[] = vsprintf("(%s, '%s', '%s', %s)", [
                 $player_id,
                 array_shift($default_colors),
                 addslashes($player["player_name"]),
+                (int) $startingCoins[$player_id],
             ]);
         }
 
-        // Create players based on generic information.
-        //
-        // NOTE: You can add extra field on player table in the database (see dbmodel.sql) and initialize
-        // additional fields directly here.
+        // Create players based on generic information, including the starting
+        // coins. The other resources (goods, influence, artisans, patricians)
+        // take their column defaults from dbmodel.sql (0, except patricians=3).
         static::DbQuery(
             sprintf(
-                "INSERT INTO `player` (`player_id`, `player_color`, `player_name`) VALUES %s",
+                "INSERT INTO `player` (`player_id`, `player_color`, `player_name`, `player_coins`) VALUES %s",
                 implode(",", $query_values)
             )
         );
@@ -392,15 +509,13 @@ class Game extends \Bga\GameFramework\Table
         $this->reattributeColorsBasedOnPreferences($players, $gameinfos["player_colors"]);
         $this->reloadPlayersBasicInfos();
 
-        // Init global values with their initial values.
-
-        // Init game statistics.
-        //
-        // NOTE: statistics used in this file must be defined in your `stats.inc.php` file.
-
-        // Dummy content.
-        // $this->tableStats->init('table_teststat1', 0);
-        // $this->playerStats->init('player_teststat1', 0);
+        // Init global values with their initial values: round, phase, and the
+        // first player (the First Player Token holder).
+        $this->initGameGlobalVars([
+            'round'        => 1,
+            'phase'        => self::PHASE_EMPEROR,
+            'first_player' => $firstPlayerId,
+        ]);
 
         // Setup Forum board with random tile placement
         $this->setupForumArea();
@@ -408,10 +523,9 @@ class Game extends \Bga\GameFramework\Table
         // Setup the Emperor tile stack (full shuffled order, top shown at the stack position)
         $this->setupEmperorStack();
 
-        // TODO: Setup the initial game situation here.
-
-        // Activate first player once everything has been initialized and ready.
-        $this->activeNextPlayer();
+        // Activate the first player (First Player Token holder) once everything
+        // has been initialized and ready.
+        $this->activeNextPlayer($firstPlayerId);
 
         return PlayerTurn::class;
     }
