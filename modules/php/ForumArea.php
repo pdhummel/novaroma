@@ -86,25 +86,34 @@ class ForumArea
      *  - id:        DOM id used by the front end
      *  - spriteCol / spriteRow: cell of img/emperor-tiles-8.png (a 4-col x
      *                          2-row sprite) that this tile's art lives in
+     *  - positions: the two Forum positions where the Emperor may be placed for
+     *               this tile, each as [gridX, gridY] in the 4x4 placement grid
+     *               (0,0 at the top-left of the grid; see emperorGridPosition)
      *
      * The sprite is a clean 4x2 grid (4 tiles in the first row, 4 in the
      * second row). The tile ids are assigned in row-major order:
      * emperor-0..3 in sprite row 0, emperor-4..7 in sprite row 1.
      *
      * The tiles are shuffled at setup; the top of the stack (first in the
-     * shuffled order) is the one shown in the top right corner of the
-     * Forum Area.
+     * shuffled order) is the one revealed at the start of each round, and the
+     * first player places the Emperor on one of its two positions.
      */
     public const EMPEROR_TILES = [
-        ['id' => 'emperor-0', 'spriteCol' => 0, 'spriteRow' => 0],
-        ['id' => 'emperor-1', 'spriteCol' => 1, 'spriteRow' => 0],
-        ['id' => 'emperor-2', 'spriteCol' => 2, 'spriteRow' => 0],
-        ['id' => 'emperor-3', 'spriteCol' => 3, 'spriteRow' => 0],
-        ['id' => 'emperor-4', 'spriteCol' => 0, 'spriteRow' => 1],
-        ['id' => 'emperor-5', 'spriteCol' => 1, 'spriteRow' => 1],
-        ['id' => 'emperor-6', 'spriteCol' => 2, 'spriteRow' => 1],
-        ['id' => 'emperor-7', 'spriteCol' => 3, 'spriteRow' => 1],
+        ['id' => 'emperor-0', 'spriteCol' => 0, 'spriteRow' => 0, 'positions' => [[0, 0], [1, 2]]],
+        ['id' => 'emperor-1', 'spriteCol' => 1, 'spriteRow' => 0, 'positions' => [[3, 0], [2, 2]]],
+        ['id' => 'emperor-2', 'spriteCol' => 2, 'spriteRow' => 0, 'positions' => [[0, 3], [1, 1]]],
+        ['id' => 'emperor-3', 'spriteCol' => 3, 'spriteRow' => 0, 'positions' => [[0, 2], [2, 0]]],
+        ['id' => 'emperor-4', 'spriteCol' => 0, 'spriteRow' => 1, 'positions' => [[2, 1], [3, 3]]],
+        ['id' => 'emperor-5', 'spriteCol' => 1, 'spriteRow' => 1, 'positions' => [[0, 1], [2, 3]]],
+        ['id' => 'emperor-6', 'spriteCol' => 2, 'spriteRow' => 1, 'positions' => [[3, 1], [1, 3]]],
+        ['id' => 'emperor-7', 'spriteCol' => 3, 'spriteRow' => 1, 'positions' => [[1, 0], [3, 2]]],
     ];
+
+    /**
+     * Side of the 4x4 Emperor placement grid. The grid is square, so one
+     * constant documents both axes (gridX and gridY both run 0..EMPEROR_GRID_SIDE-1).
+     */
+    public const EMPEROR_GRID_SIDE = 4;
 
     /**
      * Total number of Emperor tiles in the game (and in the
@@ -344,6 +353,131 @@ class ForumArea
             );
         }
         return implode(',', $values);
+    }
+
+    // -------------------------------------------------------------------------
+    // Emperor placement grid (the 4x4 inner area of the Forum).
+    // -------------------------------------------------------------------------
+
+    /**
+     * The two Forum positions where the Emperor may be placed for a given tile.
+     *
+     * Each Emperor tile specifies exactly two positions in the 4x4 placement
+     * grid (see emperorGridPosition), each as [gridX, gridY] with 0,0 at the
+     * top-left of the grid. At the start of a round the first player reveals the
+     * top tile and places the Emperor on one of these two positions.
+     *
+     * @param string $id Emperor tile id, e.g. 'emperor-3'
+     * @return array<int, array{gridX: int, gridY: int}> the two [gridX, gridY] pairs
+     */
+    public static function emperorTilePositions(string $id): array
+    {
+        foreach (self::EMPEROR_TILES as $tile) {
+            if ((string)$tile['id'] === $id) {
+                return $tile['positions'];
+            }
+        }
+        throw new \RuntimeException(sprintf('Unknown Emperor tile id: %s', $id));
+    }
+
+    /**
+     * Board position of one cell of the 4x4 Emperor placement grid.
+     *
+     * The Forum Area is a 5x5 grid; the top row (action tiles 0-3) and the right
+     * column (action tiles 4-7) are reserved for action tiles, leaving the inner
+     * 4x4 (grid rows 1-4, grid columns 0-3) for the Emperor. A grid cell
+     * (gridX, gridY) shares its x with the top-row action slot at column gridX
+     * (SLOTS[gridX]) and its y with the right-column action slot at row
+     * gridY+1 (SLOTS[gridY+4]), so the grid lines up exactly with the action
+     * tiles and SLOTS stays the single source of truth for the Forum geometry.
+     *
+     * @param int $gridX grid column, 0-3 (0 = left)
+     * @param int $gridY grid row, 0-3 (0 = top)
+     * @return array{gridX: int, gridY: int, x: float, y: float}
+     * @throws \InvalidArgumentException if the cell is outside the 4x4 grid
+     */
+    public static function emperorGridPosition(int $gridX, int $gridY): array
+    {
+        $side = self::EMPEROR_GRID_SIDE;
+        if ($gridX < 0 || $gridX >= $side || $gridY < 0 || $gridY >= $side) {
+            throw new \InvalidArgumentException(
+                sprintf('Emperor grid position out of range: (%d, %d)', $gridX, $gridY)
+            );
+        }
+
+        $slots = self::slotsById();
+        $col = $slots[$gridX];      // top-row action slot, supplies the x
+        $row = $slots[$gridY + 4];  // right-column action slot, supplies the y
+
+        return [
+            'gridX' => $gridX,
+            'gridY' => $gridY,
+            'x'     => (float)$col['x'],
+            'y'     => (float)$row['y'],
+        ];
+    }
+
+    /**
+     * Whether the Emperor may be placed at (gridX, gridY) for the given tile.
+     *
+     * @param string $id Emperor tile id
+     * @param int    $gridX grid column 0-3
+     * @param int    $gridY grid row 0-3
+     * @return bool
+     */
+    public static function validateEmperorPlacement(string $id, int $gridX, int $gridY): bool
+    {
+        foreach (self::emperorTilePositions($id) as $p) {
+            if ((int)$p[0] === $gridX && (int)$p[1] === $gridY) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Build the placement record for a placed Emperor.
+     *
+     * This is the data both the front end renders (the figure on the Forum) and
+     * the database persists (emperor_placement). left/top are the board %
+     * coordinates of the chosen grid cell (from emperorGridPosition).
+     *
+     * @param string $id Emperor tile id that was revealed
+     * @param int    $gridX chosen grid column 0-3
+     * @param int    $gridY chosen grid row 0-3
+     * @return array{emperorId: string, gridX: int, gridY: int, left: float, top: float}
+     */
+    public static function emperorPlacementRecord(string $id, int $gridX, int $gridY): array
+    {
+        $pos = self::emperorGridPosition($gridX, $gridY);
+        return [
+            'emperorId' => $id,
+            'gridX'     => $gridX,
+            'gridY'     => $gridY,
+            'left'      => $pos['x'],
+            'top'       => $pos['y'],
+        ];
+    }
+
+    /**
+     * Build the SQL VALUES tuple for the `emperor_placement` table from a
+     * placement record (emperorPlacementRecord, plus the round it belongs to).
+     *
+     * Column order MUST match the INSERT in Game::placeEmperor():
+     *   round, emperor_id_str, grid_x, grid_y
+     *
+     * @param array{round: int, emperorId: string, gridX: int, gridY: int} $record
+     * @return string e.g. "(1,'emperor-3',0,2)"
+     */
+    public static function buildEmperorPlacementInsertValues(array $record): string
+    {
+        return sprintf(
+            "(%d, '%s', %d, %d)",
+            (int)$record['round'],
+            $record['emperorId'],
+            (int)$record['gridX'],
+            (int)$record['gridY'],
+        );
     }
 
     /**

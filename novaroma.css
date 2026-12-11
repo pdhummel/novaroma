@@ -98,19 +98,23 @@
     opacity: 0.8;
 }
 
-/* Emperor Tile CSS Sprite.
+/* Emperor Tile face CSS Sprite (img/emperor-tiles-8.png, 4-col x 2-row).
  *
- * The emperor tiles live in img/emperor-tiles-8.png, a 4-col x 2-row
- * sprite (same layout as the action tiles). The per-tile position
- * (left/top) and the per-tile sprite cell (background-position) are
- * applied as INLINE styles by Game.js setupEmperorTop(), which reads
- * them from the backend (gamedatas.emperorTopTile, produced by
- * ForumArea::topEmperorPlacement). Do NOT hardcode left/top/
- * background-position per emperor id in CSS - the backend decides them.
+ * The face of an Emperor tile shows its two placement positions. It is drawn at
+ * the stack position for the CURRENT top tile while the Emperor Phase is in
+ * progress (until the Emperor is placed); afterwards the revealed tile is
+ * discarded and the back (.nr-emperor-tile-back below) is shown instead.
+ *
+ * The per-tile position (left/top) and sprite cell (background-position) are
+ * applied as INLINE styles by Game.js renderEmperorTile(), which reads them from
+ * the backend (gamedatas.emperorTopTile). Do NOT hardcode left/top/
+ * background-position per emperor id in CSS - the backend decides them. The face
+ * is a reference display (the clickable spots are the Forum grid positions), so
+ * its cursor is default; hover enlarges it 3x (see :hover below).
  */
 .nr-emperor-tile {
     position: absolute;
-    cursor: pointer;
+    cursor: default;
     width: 4.5%;
     height: 4.4%;
     background-image: url('img/emperor-tiles-8.png');
@@ -123,6 +127,67 @@
     transform: scale(3);
     transform-origin: center;
     z-index: 10;
+}
+
+/* Emperor Tile back (img/emperor-tile-back.png) - the face-down stack.
+ *
+ * After the Emperor is placed, the revealed tile is discarded and the back of the
+ * (now top) tile is shown at the stack position. The position (left/top) and the
+ * remaining count (hover text) are applied as INLINE styles by Game.js
+ * renderEmperorTile(), which reads them from the backend (gamedatas.emperorTopTile).
+ * Sized to match the action tiles so the stack looks like a pile of the same tiles.
+ */
+.nr-emperor-tile-back {
+    position: absolute;
+    cursor: default;
+    width: 4.5%;
+    height: 4.4%;
+    background-image: url('img/emperor-tile-back.png');
+    background-size: 100% 100%;
+    background-repeat: no-repeat;
+    z-index: 1;
+}
+
+/* The placed Emperor figure (img/emperor.png).
+ *
+ * Drawn on the Forum grid cell the first player chose this round. The position
+ * (left/top) is applied as an INLINE style by Game.js setupEmperorPlacement(),
+ * which reads it from the backend (gamedatas.emperorPlacement, from the
+ * emperor_placement table + ForumArea::emperorGridPosition). The figure is
+ * contained in a square cell so it keeps its aspect ratio (taller than wide)
+ * without overflowing the cell.
+ */
+.nr-emperor {
+    position: absolute;
+    width: 5.4%;
+    height: 5.4%;
+    background-image: url('img/emperor.png');
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    pointer-events: none;
+    z-index: 5;
+}
+
+/* A highlighted, clickable Emperor placement position (active player only).
+ *
+ * The EmperorPhase state renders one of these on each of the two valid Forum
+ * cells (from EmperorPhase::getArgs). Clicking one performs actPlaceEmperor.
+ * Sized to the Forum grid cell so the highlight lines up with the action tiles.
+ */
+.nr-emperor-position {
+    position: absolute;
+    width: 5.4%;
+    height: 5.4%;
+    cursor: pointer;
+    border: 1px dashed rgba(255, 255, 255, 0.85);
+    background-color: rgba(255, 255, 255, 0.15);
+    border-radius: 3px;
+    z-index: 4;
+}
+
+.nr-emperor-position:hover {
+    background-color: rgba(255, 255, 255, 0.4);
 }
 
 

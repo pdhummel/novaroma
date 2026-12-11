@@ -19,7 +19,7 @@ declare(strict_types=1);
 namespace Bga\Games\NovaRoma;
 
 use Bga\Games\NovaRoma\ForumArea;
-use Bga\Games\NovaRoma\States\PlayerTurn;
+use Bga\Games\NovaRoma\States\EmperorPhase;
 use Bga\GameFramework\Components\Counters\PlayerCounter;
 
 class Game extends \Bga\GameFramework\Table
@@ -154,24 +154,34 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
-     * Get the current top Emperor tile placement for the front end.
+     * Get the current top Emperor tile for the front end (the one revealed at
+     * the start of the round).
      *
      * The top tile is the first (lowest stack_position) tile in the persisted
      * stack that has not yet been revealed; the count is how many tiles remain
-     * unrevealed. Both are derived from the full stack (emperor_stack), so the
-     * front-end contract (gamedatas.emperorTopTile) is unchanged while the
-     * underlying storage holds the entire shuffled order.
+     * unrevealed (the stack shrinks one each round). `positions` are the two
+     * Forum cells (grid coordinates) the Emperor may be placed on for this tile,
+     * so the front end can highlight them for the first player. Both the tile
+     * and its positions are derived from the persisted stack (emperor_stack) and
+     * the tile's definition (ForumArea::EMPEROR_TILES).
      *
-     * @return array{id: string, left: float, top: float, count: int, bgPosX: float, bgPosY: float}|null
+     * `bgPosX`/`bgPosY` are the sprite cell of this tile (img/emperor-tiles-8.png),
+     * so the front end can draw the tile face-up at the stack position until the
+     * Emperor is placed (then it shows the back of the shorter stack).
+     *
+     * @return array{
+     *     id: string, left: float, top: float, bgPosX: float, bgPosY: float,
+     *     count: int, positions: array<int, array{gridX: int, gridY: int}>
+     * }|null
      */
-    public function getEmperorTopTile(): array
+    public function getEmperorTopTile(): ?array
     {
         // The current top tile is the first (lowest stack_position) tile that
         // has not yet been revealed; `remaining` is how many tiles are still
         // unrevealed (the hover-text count). Both come from one query over the
         // full persisted stack (emperor_stack).
         $rows = $this->getCollectionFromDb(
-            "SELECT s.emperor_id_str, s.bg_pos_x, s.bg_pos_y, " .
+            "SELECT s.emperor_id_str, " .
             "(SELECT COUNT(*) FROM emperor_stack WHERE revealed = 0) AS remaining " .
             "FROM emperor_stack s WHERE s.revealed = 0 " .
             "ORDER BY s.stack_position ASC LIMIT 1"
@@ -182,17 +192,97 @@ class Game extends \Bga\GameFramework\Table
         }
 
         // The displayed tile sits at the fixed stack position
-        // (EMPEROR_STACK_POSITION); only the sprite cell is per-tile. Coerce
-        // numerics to floats so the JSON sent to the front end carries real
-        // numbers, matching ForumArea.
+        // (EMPEROR_STACK_POSITION). Coerce numerics to real types so the JSON
+        // sent to the front end carries real numbers, matching ForumArea.
+        $id = (string)$row['emperor_id_str'];
+        // The revealed top tile is shown face-up at the stack position; its
+        // sprite cell (bgPosX/bgPosY) comes from the tile definition via
+        // ForumArea::emperorPlacement (single source of truth for the stack
+        // position + the sprite cell).
+        $tile = ForumArea::emperorPlacement($id);
         return [
-            'id'     => (string)$row['emperor_id_str'],
-            'left'   => (float) ForumArea::EMPEROR_STACK_POSITION['x'],
-            'top'    => (float) ForumArea::EMPEROR_STACK_POSITION['y'],
-            'count'  => (int)$row['remaining'],
-            'bgPosX' => (float)$row['bg_pos_x'],
-            'bgPosY' => (float)$row['bg_pos_y'],
+            'id'        => $tile['id'],
+            'left'      => $tile['left'],
+            'top'       => $tile['top'],
+            'bgPosX'    => $tile['bgPosX'],
+            'bgPosY'    => $tile['bgPosY'],
+            'count'     => (int)$row['remaining'],
+            'positions' => ForumArea::emperorTilePositions($id),
         ];
+    }
+
+    /**
+     * Get the Emperor currently placed on the Forum this round, if any.
+     *
+     * The Emperor is placed once per round (in the Emperor Phase) and is shown
+     * as a figure on the Forum until the next round. This returns the placed
+     * Emperor for the current round: the revealed tile, the chosen grid cell,
+     * and the board % coordinates to render the figure at. Returns null before
+     * the Emperor has been placed this round.
+     *
+     * @return array{emperorId: string, gridX: int, gridY: int, left: float, top: float}|null
+     */
+    public function getEmperorPlacement(): ?array
+    {
+        $round = (int)$this->bga->globals->get('round', 1);
+        $rows = $this->getCollectionFromDb(
+            "SELECT emperor_id_str, grid_x, grid_y " .
+            "FROM emperor_placement WHERE round = " . $round . " LIMIT 1"
+        );
+        $row = $this->firstRow($rows);
+        if ($row === null) {
+            return null;
+        }
+
+        return ForumArea::emperorPlacementRecord(
+            (string)$row['emperor_id_str'],
+            (int)$row['grid_x'],
+            (int)$row['grid_y']
+        );
+    }
+
+    /**
+     * Place the Emperor on the Forum for the current round.
+     *
+     * Persists the placement (emperor_placement, one row per round) and discards
+     * the revealed top tile by marking it revealed (so the next tile surfaces and
+     * the remaining-stack count drops by one, see getEmperorTopTile). The chosen
+     * cell must be one of the tile's two positions; this is validated again here
+     * (defensively) so a placement the rules would reject can never be persisted.
+     *
+     * @param string $tileId the revealed top Emperor tile id, e.g. 'emperor-3'
+     * @param int    $gridX  chosen grid column 0-3
+     * @param int    $gridY  chosen grid row 0-3
+     * @return array{emperorId: string, gridX: int, gridY: int, left: float, top: float} the placement
+     * @throws \RuntimeException if the placement is invalid for the tile
+     */
+    public function placeEmperor(string $tileId, int $gridX, int $gridY): array
+    {
+        if (!ForumArea::validateEmperorPlacement($tileId, $gridX, $gridY)) {
+            throw new \RuntimeException(
+                sprintf('Invalid Emperor placement (%d, %d) for tile %s', $gridX, $gridY, $tileId)
+            );
+        }
+
+        $round = (int)$this->bga->globals->get('round', 1);
+        $record = ForumArea::emperorPlacementRecord($tileId, $gridX, $gridY);
+        $record['round'] = $round;
+
+        static::DbQuery(
+            sprintf(
+                "INSERT INTO emperor_placement (round, emperor_id_str, grid_x, grid_y) VALUES %s",
+                ForumArea::buildEmperorPlacementInsertValues($record)
+            )
+        );
+
+        // Discard the revealed top tile: marking it revealed removes it from the
+        // "top unrevealed tile" query, so the next round's tile surfaces and the
+        // remaining-stack count (number of revealed = 0 rows) decreases by one.
+        static::DbQuery(
+            sprintf("UPDATE emperor_stack SET revealed = 1 WHERE emperor_id_str = '%s'", $tileId)
+        );
+
+        return $record;
     }
 
     /**
@@ -460,6 +550,9 @@ class Game extends \Bga\GameFramework\Table
         // Get the top Emperor tile (randomly shuffled stack)
         $result["emperorTopTile"] = $this->getEmperorTopTile();
 
+        // Get the Emperor currently placed on the Forum this round, if any.
+        $result["emperorPlacement"] = $this->getEmperorPlacement();
+
         // TODO: Followers, ships, hippodrome tokens, mosaic and estate tiles
         // (plus the per-turn action state) are not modelled yet.
 
@@ -527,7 +620,7 @@ class Game extends \Bga\GameFramework\Table
         // has been initialized and ready.
         $this->activeNextPlayer($firstPlayerId);
 
-        return PlayerTurn::class;
+        return EmperorPhase::class;
     }
 
     /**

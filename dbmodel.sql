@@ -85,6 +85,32 @@ CREATE TABLE IF NOT EXISTS `emperor_stack` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;
 
 
+-- Placed Emperor (the figure on the Forum for the current round).
+--
+-- At the start of each round (Emperor Phase) the first player reveals the top
+-- Emperor tile and places the Emperor on one of the two Forum positions that
+-- tile specifies. One row is inserted per round. The placed Emperor is shown on
+-- the Forum until the next round. See Game::placeEmperor and
+-- ForumArea::emperorPlacementRecord / ::buildEmperorPlacementInsertValues.
+--
+-- Columns match ForumArea::buildEmperorPlacementInsertValues() and the INSERT in
+-- Game::placeEmperor():
+--   round:          the round the Emperor was placed in (one row per round)
+--   emperor_id_str: DOM id of the revealed tile, e.g. 'emperor-3'
+--   grid_x / grid_y: the chosen cell of the 4x4 placement grid (0-3, 0-3,
+--     0,0 at the top-left). The board % coordinates to render the figure are
+--     derived from these by ForumArea::emperorGridPosition.
+CREATE TABLE IF NOT EXISTS `emperor_placement` (
+  `id`             INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `round`          TINYINT UNSIGNED NOT NULL COMMENT 'Round the Emperor was placed in',
+  `emperor_id_str` VARCHAR(32) NOT NULL COMMENT 'DOM id of the revealed tile, e.g. emperor-3',
+  `grid_x`         TINYINT UNSIGNED NOT NULL COMMENT 'Chosen placement grid column 0-3',
+  `grid_y`         TINYINT UNSIGNED NOT NULL COMMENT 'Chosen placement grid row 0-3',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_emperor_placement_round` (`round`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;
+
+
 -- Player resources (each player's Estate Board state).
 --
 -- Every player tracks the resources on their Estate Board: the five goods

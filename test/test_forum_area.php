@@ -361,6 +361,140 @@ $sql5 = ForumArea::buildEmperorStackInsertValues($stack5);
 assert_true(substr_count($sql5, "),(") + 1 === 5, 'sliced stack SQL has 5 tuples', $failures, $checks);
 
 // ---------------------------------------------------------------------------
+// 6. Emperor placement grid: tile positions, grid geometry, validation.
+// ---------------------------------------------------------------------------
+echo "\n[6] Emperor placement grid\n";
+
+assert_true(ForumArea::EMPEROR_GRID_SIDE === 4, 'emperor grid is 4x4', $failures, $checks);
+
+// 6a. Each tile has exactly two distinct positions, both inside the 4x4 grid.
+$tilePositionsOk = true;
+$twoDistinct = true;
+foreach (ForumArea::EMPEROR_TILES as $t) {
+    $ps = $t['positions'];
+    if (count($ps) !== 2) { $tilePositionsOk = false; continue; }
+    $coords = [];
+    foreach ($ps as $p) {
+        if (count($p) !== 2) { $tilePositionsOk = false; break; }
+        [$gx, $gy] = $p;
+        if ($gx < 0 || $gx >= ForumArea::EMPEROR_GRID_SIDE || $gy < 0 || $gy >= ForumArea::EMPEROR_GRID_SIDE) {
+            $tilePositionsOk = false; break;
+        }
+        $coords[] = "$gx,$gy";
+    }
+    // The two positions must be distinct.
+    if (count(array_unique($coords)) !== 2) { $twoDistinct = false; }
+}
+assert_true($tilePositionsOk, 'every emperor tile has two in-range positions', $failures, $checks);
+assert_true($twoDistinct, 'every emperor tile has two distinct positions', $failures, $checks);
+
+// 6b. The tile positions match the documented mapping exactly.
+$expectedPositions = [
+    'emperor-0' => [[0, 0], [1, 2]],
+    'emperor-1' => [[3, 0], [2, 2]],
+    'emperor-2' => [[0, 3], [1, 1]],
+    'emperor-3' => [[0, 2], [2, 0]],
+    'emperor-4' => [[2, 1], [3, 3]],
+    'emperor-5' => [[0, 1], [2, 3]],
+    'emperor-6' => [[3, 1], [1, 3]],
+    'emperor-7' => [[1, 0], [3, 2]],
+];
+$positionsMatch = true;
+foreach (ForumArea::EMPEROR_TILES as $t) {
+    $got = array_map(
+        static fn ($p) => [ (int)$p[0], (int)$p[1] ],
+        $t['positions']
+    );
+    if ($got !== $expectedPositions[$t['id']]) {
+        $positionsMatch = false;
+        $failures[] = "emperor tile {$t['id']} positions do not match the documented mapping";
+    }
+}
+assert_true($positionsMatch, 'all 8 emperor tile positions match the documented mapping', $failures, $checks);
+
+// 6c. emperorGridPosition lines up with the action slot geometry: a grid cell
+//     (gridX, gridY) shares its x with top-row slot gridX and its y with the
+//     right-column slot gridY+4.
+$slots = ForumArea::slotsById();
+$gridGeomOk = true;
+for ($gy = 0; $gy < ForumArea::EMPEROR_GRID_SIDE; $gy++) {
+    for ($gx = 0; $gx < ForumArea::EMPEROR_GRID_SIDE; $gx++) {
+        $cell = ForumArea::emperorGridPosition($gx, $gy);
+        if ((int)$cell['gridX'] !== $gx || (int)$cell['gridY'] !== $gy) { $gridGeomOk = false; }
+        if (abs((float)$cell['x'] - (float)$slots[$gx]['x']) > 1e-9) { $gridGeomOk = false; }
+        if (abs((float)$cell['y'] - (float)$slots[$gy + 4]['y']) > 1e-9) { $gridGeomOk = false; }
+    }
+}
+assert_true($gridGeomOk, 'emperorGridPosition shares x with top-row slot and y with right-column slot', $failures, $checks);
+
+// A concrete spot-check of the four corners of the grid.
+$c00 = ForumArea::emperorGridPosition(0, 0);
+$c33 = ForumArea::emperorGridPosition(3, 3);
+assert_close($c00['x'], $slots[0]['x'], 'grid (0,0) x = slot 0 x', $failures, $checks);
+assert_close($c00['y'], $slots[4]['y'], 'grid (0,0) y = slot 4 y', $failures, $checks);
+assert_close($c33['x'], $slots[3]['x'], 'grid (3,3) x = slot 3 x', $failures, $checks);
+assert_close($c33['y'], $slots[7]['y'], 'grid (3,3) y = slot 7 y', $failures, $checks);
+
+// 6d. emperorGridPosition rejects out-of-range cells.
+$throws = true;
+foreach ([[-1, 0], [4, 0], [0, -1], [0, 4], [5, 5]] as $bad) {
+    try {
+        ForumArea::emperorGridPosition($bad[0], $bad[1]);
+        $throws = false;
+    } catch (\InvalidArgumentException $e) {
+        // expected
+    }
+}
+assert_true($throws, 'emperorGridPosition throws for out-of-range cells', $failures, $checks);
+
+// 6e. validateEmperorPlacement: true only for the tile's two positions.
+$validateOk = true;
+foreach (ForumArea::EMPEROR_TILES as $t) {
+    foreach ($t['positions'] as $p) {
+        if (!ForumArea::validateEmperorPlacement($t['id'], (int)$p[0], (int)$p[1])) {
+            $validateOk = false;
+            $failures[] = "validateEmperorPlacement rejected a valid position for {$t['id']}: " . implode(',', $p);
+        }
+    }
+}
+assert_true($validateOk, 'validateEmperorPlacement accepts every tile position', $failures, $checks);
+
+// A spot of invalid positions for emperor-0 (whose valid cells are (0,0),(1,2)):
+assert_true(ForumArea::validateEmperorPlacement('emperor-0', 0, 0) === true, 'emperor-0 accepts (0,0)', $failures, $checks);
+assert_true(ForumArea::validateEmperorPlacement('emperor-0', 1, 2) === true, 'emperor-0 accepts (1,2)', $failures, $checks);
+assert_true(ForumArea::validateEmperorPlacement('emperor-0', 0, 1) === false, 'emperor-0 rejects (0,1)', $failures, $checks);
+assert_true(ForumArea::validateEmperorPlacement('emperor-0', 3, 3) === false, 'emperor-0 rejects (3,3)', $failures, $checks);
+// Unknown tile id throws.
+$throwsUnknown = true;
+try {
+    ForumArea::validateEmperorPlacement('nope', 0, 0);
+    $throwsUnknown = false;
+} catch (\RuntimeException $e) {
+    // expected
+}
+assert_true($throwsUnknown, 'validateEmperorPlacement throws for an unknown tile id', $failures, $checks);
+
+// 6f. emperorPlacementRecord carries the grid cell and its board coordinates.
+$rec = ForumArea::emperorPlacementRecord('emperor-0', 1, 2);
+$cell = ForumArea::emperorGridPosition(1, 2);
+$recOk = $rec['emperorId'] === 'emperor-0'
+    && $rec['gridX'] === 1 && $rec['gridY'] === 2
+    && abs($rec['left'] - $cell['x']) < 1e-9
+    && abs($rec['top'] - $cell['y']) < 1e-9;
+assert_true($recOk, 'emperorPlacementRecord carries the grid cell and board coordinates', $failures, $checks);
+
+// 6g. buildEmperorPlacementInsertValues: one 4-field tuple in INSERT order
+//     (round, emperor_id_str, grid_x, grid_y).
+$sqlPl = ForumArea::buildEmperorPlacementInsertValues(['round' => 1, 'emperorId' => 'emperor-3', 'gridX' => 0, 'gridY' => 2]);
+assert_true($sqlPl === "(1, 'emperor-3', 0, 2)", 'placement SQL tuple is well-formed: ' . $sqlPl, $failures, $checks);
+// Strip the surrounding parentheses before splitting on ", ".
+$inner = trim(substr($sqlPl, 1, -1));
+$plFields = explode(", ", $inner);
+assert_true(count($plFields) === 4, 'placement SQL tuple has 4 fields', $failures, $checks);
+assert_true(is_numeric($plFields[0]) && is_numeric($plFields[2]) && is_numeric($plFields[3]), 'placement SQL fields 0,2,3 numeric', $failures, $checks);
+assert_true(preg_match("/^'[^']*'$/", $plFields[1]) === 1, 'placement SQL field 1 is a quoted id', $failures, $checks);
+
+// ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
 echo "\n== Summary: $checks checks, " . count($failures) . " failure(s) ==\n";

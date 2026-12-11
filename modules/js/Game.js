@@ -40,35 +40,68 @@
  * @property {number} bgPosY     sprite background-position Y, %
  */
 /**
+ * A Forum position where the Emperor may be placed, as produced by the backend
+ * (ForumArea::emperorGridPosition, via Game::getEmperorTopTile /
+ * EmperorPhase::getArgs). left/top are the board % coordinates of the grid cell.
+ *
+ * @typedef {Object} EmperorPosition
+ * @property {number} gridX grid column 0-3
+ * @property {number} gridY grid row 0-3
+ * @property {number} left  board X position, % of board
+ * @property {number} top   board Y position, % of board
+ */
+/**
  * The top Emperor tile as produced by the backend
  * (Game::getEmperorTopTile, derived from the persisted emperor_stack table).
  *
  * @typedef {Object} EmperorTopTile
- * @property {string} id       DOM id, e.g. "emperor-3"
+ * @property {string} id       DOM id of the revealed tile, e.g. "emperor-3"
  * @property {number} left     stack X position, % of board
  * @property {number} top      stack Y position, % of board
+ * @property {number} bgPosX   sprite background-position X, % (cell in 4x2 face sprite)
+ * @property {number} bgPosY   sprite background-position Y, % (cell in 4x2 face sprite)
  * @property {number} count    number of Emperor tiles remaining in the stack
- * @property {number} bgPosX   sprite background-position X, %
- * @property {number} bgPosY   sprite background-position Y, %
+ * @property {EmperorPosition[]} positions the two Forum positions the Emperor
+ *                           may be placed on for this tile (grid coordinates)
+ */
+/**
+ * The Emperor currently placed on the Forum this round, as produced by the
+ * backend (Game::getEmperorPlacement, from emperor_placement +
+ * ForumArea::emperorPlacementRecord).
+ *
+ * @typedef {Object} EmperorPlacement
+ * @property {string} emperorId DOM id of the revealed tile, e.g. "emperor-3"
+ * @property {number} gridX     chosen grid column 0-3
+ * @property {number} gridY     chosen grid row 0-3
+ * @property {number} left      board X position, % of board
+ * @property {number} top       board Y position, % of board
  */
 /**
  * @typedef {Gamedatas<NovaRomaPlayer> & {
  *   forumActionPlacement: ForumActionPlacement[],
- *   emperorTopTile: EmperorTopTile | null
+ *   emperorTopTile: EmperorTopTile | null,
+ *   emperorPlacement: EmperorPlacement | null
  * }} NovaRomaGamedatas
  */
 /**
-* @typedef {Object} PlayerTurnArgs
-* @property {number[]} playableCardsIds
-*/
+ * EmperorPhase arguments (EmperorPhase::getArgs): the revealed top tile and its
+ * two valid placement positions, each with board coordinates.
+ *
+ * @typedef {Object} EmperorPhaseArgs
+ * @property {string | null} topTileId DOM id of the revealed tile
+ * @property {number}        count     Emperor tiles remaining in the stack
+ * @property {EmperorPosition[]} positions the two valid placement positions
+ */
 
 /**
- * We create one State class per declared state on the PHP side, to handle all state specific code here.
- * onEnteringState, onLeavingState and onPlayerActivationChange are predefined names that will be called by the framework.
- * When executing code in this state, you can access the args using this.args
+ * EmperorPhase: the first player of the round places the Emperor.
+ *
+ * onEnteringState / onLeavingState are called by the framework. The active
+ * player (the first player of the round) is shown the two valid Forum positions
+ * of the revealed top Emperor tile and may click one to place the Emperor.
  */
-class PlayerTurn {
-    /** @type {PlayerTurnArgs} */
+class EmperorPhase {
+    /** @type {EmperorPhaseArgs} */
     args;
 
     /**
@@ -78,64 +111,83 @@ class PlayerTurn {
     constructor(game, bga) {
         this.game = game;
         this.bga = bga;
+        /** @type {HTMLElement[]} the highlighted position elements to remove */
+        this._positionEls = [];
     }
 
     /**
-     * This method is called each time we are entering the game state. You can use this method to perform some user interface changes at this moment.
-     * 
-     * @param {PlayerTurnArgs} args 
-     * @param {boolean} isCurrentPlayerActive 
+     * @param {EmperorPhaseArgs} args
+     * @param {boolean} isCurrentPlayerActive
      */
     onEnteringState(args, isCurrentPlayerActive) {
-        this.bga.statusBar.setTitle(isCurrentPlayerActive ? 
-            _('${you} must play a card or pass') :
-            _('${actplayer} must play a card or pass')
+        this.bga.statusBar.setTitle(
+            isCurrentPlayerActive
+                ? _('${you} must place the Emperor on one of the two positions of the top Emperor tile')
+                : _('${actplayer} must place the Emperor')
         );
-      
+
         if (isCurrentPlayerActive) {
-            const playableCardsIds = args.playableCardsIds; // returned by the PlayerTurn::getArgs
-
-            // Add test action buttons in the action status bar, simulating a card click:
-            playableCardsIds.forEach(
-                cardId => this.bga.statusBar.addActionButton(_('Play card with id ${card_id}').replace('${card_id}', `${cardId}`), () => this.onCardClick(cardId))
-            ); 
-
-            this.bga.statusBar.addActionButton(_('Pass'), () => this.bga.actions.performAction("actPass"), { color: 'secondary' }); 
+            // Highlight the two valid Forum positions for the active (first)
+            // player; clicking one places the Emperor there.
+            this.renderEmperorPositions(args.positions || []);
         }
     }
 
     /**
-     * This method is called each time we are leaving the game state. You can use this method to perform some user interface changes at this moment.
-     * 
-     * @param {PlayerTurnArgs} args 
-     * @param {boolean} isCurrentPlayerActive 
+     * @param {EmperorPhaseArgs} args
+     * @param {boolean} isCurrentPlayerActive
      */
     onLeavingState(args, isCurrentPlayerActive) {
+        // Remove the highlighted positions (only the active player rendered them).
+        this.removeEmperorPositions();
     }
 
     /**
-     * This method is called each time the current player becomes active or inactive in a MULTIPLE_ACTIVE_PLAYER state. You can use this method to perform some user interface changes at this moment.
-     * on MULTIPLE_ACTIVE_PLAYER states, you may want to call this function in onEnteringState using `this.onPlayerActivationChange(args, isCurrentPlayerActive)` at the end of onEnteringState.
-     * If your state is not a MULTIPLE_ACTIVE_PLAYER one, you can delete this function.
-     * 
-     * @param {PlayerTurnArgs} args 
-     * @param {boolean} isCurrentPlayerActive 
+     * Render the two valid placement positions as clickable, highlighted spots
+     * on the Forum (active player only).
+     *
+     * @param {EmperorPosition[]} positions
      */
-    onPlayerActivationChange(args, isCurrentPlayerActive) {
+    renderEmperorPositions(positions) {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return;
+        }
+
+        positions.forEach((pos) => {
+            const el = document.createElement('div');
+            el.className = 'nr-emperor-position';
+            el.title = _('Place Emperor here');
+            el.dataset.gridX = String(pos.gridX);
+            el.dataset.gridY = String(pos.gridY);
+            // Position the spot on the Forum (from the grid cell the backend sent).
+            el.style.left = `${pos.left}%`;
+            el.style.top = `${pos.top}%`;
+            el.addEventListener('click', () => this.onPositionClick(pos.gridX, pos.gridY));
+
+            board.appendChild(el);
+            this._positionEls.push(el);
+        });
+    }
+
+    removeEmperorPositions() {
+        this._positionEls.forEach((el) => el.remove());
+        this._positionEls = [];
     }
 
     /**
-     * @param {number} card_id 
+     * @param {number} gridX
+     * @param {number} gridY
      */
-    onCardClick(card_id) {
-        console.log('onCardClick', card_id);
+    onPositionClick(gridX, gridY) {
+        console.log('onPositionClick', gridX, gridY);
 
-        this.bga.actions.performAction("actPlayCard", { 
-            card_id,
-        }).then(() =>  {                
-            // What to do after the server call if it succeeded
-            // (most of the time, nothing, as the game will react to notifs / change of state instead, so you can delete the `then`)
-        });        
+        this.bga.actions.performAction('actPlaceEmperor', {
+            gridX,
+            gridY,
+        }).then(() => {
+            // The game reacts via notifications / state change, so nothing to do here.
+        });
     }
 }
 
@@ -148,8 +200,8 @@ export class Game {
         this.bga = bga;
 
         // Declare the State classes
-        this.playerTurn = new PlayerTurn(this, bga);
-        this.bga.states.register('PlayerTurn', this.playerTurn);
+        this.emperorPhase = new EmperorPhase(this, bga);
+        this.bga.states.register('EmperorPhase', this.emperorPhase);
 
         // Uncomment the next line to show debug informations about state changes in the console. Remove before going to production!
         // this.bga.states.logger = console.log;
@@ -213,8 +265,10 @@ export class Game {
         // Set up action tiles in the Forum Area
         this.setupActionTiles();
 
-        // Set up the top Emperor tile (top of the shuffled Emperor stack)
-        this.setupEmperorTop();
+        // Set up the Emperor tile at its stack position (face-up until the
+        // Emperor is placed, then face-down) and the placed Emperor figure.
+        this.setupEmperorStack();
+        this.setupEmperorPlacement();
 
         // Setup game notifications to handle (see "setupNotifications" method below)
         this.setupNotifications();
@@ -285,31 +339,81 @@ export class Game {
     }
 
     /**
-     * Render the top Emperor tile (the top of the shuffled Emperor tile
-     * stack) at its stack position in the top right corner of the Forum
-     * Area.
+     * Render the placed Emperor figure (img/emperor.png) on the Forum, at the
+     * grid cell the first player chose this round.
      *
-     * The backend (Game::getEmperorTopTile, from the emperor_stack table) sends
-     * the placement of the current top tile: { id, left, top, count, bgPosX,
-     * bgPosY }. The front end only renders it; it does not decide anything.
+     * @param {EmperorPlacement | null} placement the placed Emperor (from
+     *   Game::getEmperorPlacement / emperor_placement), or null before the
+     *   Emperor has been placed this round (renders nothing).
      */
-    setupEmperorTop() {
+    renderEmperorFigure(placement) {
+        const board = document.getElementById('nr-board');
+        if (!board || !placement) {
+            return;
+        }
+
+        const el = document.createElement('div');
+        el.id = 'nr-emperor';
+        el.className = 'nr-emperor';
+        el.title = _('Emperor');
+
+        // Remove any previously rendered figure so a re-render (e.g. a live
+        // placement notification followed by a setup re-run) does not create a
+        // duplicate element with the same id.
+        document.getElementById('nr-emperor')?.remove();
+
+        // Bookkeeping for debugging / inspection.
+        el.dataset.emperorId = placement.emperorId;
+        el.dataset.gridX = String(placement.gridX);
+        el.dataset.gridY = String(placement.gridY);
+
+        // Position the figure on the Forum (from the grid cell the backend sent).
+        el.style.left = `${placement.left}%`;
+        el.style.top = `${placement.top}%`;
+
+        board.appendChild(el);
+    }
+
+    /**
+     * Render the top Emperor tile at its stack position (top right of the Forum).
+     *
+     * The tile is drawn face-up (its two placement positions visible on the tile)
+     * until the Emperor has been placed this round, then face-down (the back of a
+     * tile) once the revealed tile is discarded and the stack has shrunk by one.
+     * The number of tiles remaining is shown as hover text in both cases.
+     *
+     * The face uses the 4x2 sprite (img/emperor-tiles-8.png); the correct cell is
+     * selected by the inline background-position (bgPosX/bgPosY) sent by the
+     * backend. Hovering the face enlarges it 3x (see .nr-emperor-tile:hover in
+     * novaroma.css). The back uses img/emperor-tile-back.png (no sprite cell).
+     *
+     * @param {EmperorTopTile | null} tile the current top tile, or null when the
+     *   stack is empty (renders nothing).
+     * @param {boolean} showFace draw the face (true, before placement) or the
+     *   back (false, after placement).
+     */
+    renderEmperorTile(tile, showFace) {
         const board = document.getElementById('nr-board');
         if (!board) {
             return;
         }
 
-        const tile = (this.gamedatas && this.gamedatas.emperorTopTile) || null;
         if (!tile) {
             // No emperor top tile (e.g. the emperor_stack table has not been
-            // created for this table). Log so it is visible during development.
-            console.warn('setupEmperorTop: no emperorTopTile in gamedatas; Emperor Area left empty.');
+            // created for this table, or the stack is exhausted). Log so it is
+            // visible during development.
+            console.warn('renderEmperorTile: no emperorTopTile; Emperor stack left empty.');
             return;
         }
 
+        // Remove any previously rendered stack element so a re-render (e.g. the
+        // live placement notification) does not leave a stale face/back behind.
+        document.getElementById('nr-emperor-stack')?.remove();
+
         const el = document.createElement('div');
-        el.id = tile.id;
-        el.className = 'nr-emperor-tile';
+        el.id = 'nr-emperor-stack';
+        // Face (before placement) uses the 4x2 sprite; back (after) uses the tile back.
+        el.className = showFace ? 'nr-emperor-tile' : 'nr-emperor-tile-back';
         // Hover text shows how many Emperor tiles are left in the stack.
         el.title = `${tile.count} Emperor ${tile.count === 1 ? 'Tile' : 'Tiles'}`;
 
@@ -317,10 +421,44 @@ export class Game {
         el.style.left = `${tile.left}%`;
         el.style.top = `${tile.top}%`;
 
-        // Select this tile's cell in the 4x2 emperor-tiles sprite.
-        el.style.backgroundPosition = `${tile.bgPosX}% ${tile.bgPosY}%`;
+        // For the face, select this tile's cell in the 4x2 sprite.
+        if (showFace) {
+            el.style.backgroundPosition = `${tile.bgPosX}% ${tile.bgPosY}%`;
+        }
 
         board.appendChild(el);
+    }
+
+    /**
+     * Remove the rendered Emperor figure and stack (before re-rendering after a
+     * placement, so the live notification does not leave a stale element).
+     */
+    removeEmperorElements() {
+        document.getElementById('nr-emperor')?.remove();
+        document.getElementById('nr-emperor-stack')?.remove();
+    }
+
+    /**
+     * Set up the placed Emperor figure from gamedatas.emperorPlacement.
+     */
+    setupEmperorPlacement() {
+        this.renderEmperorFigure((this.gamedatas && this.gamedatas.emperorPlacement) || null);
+    }
+
+    /**
+     * Set up the Emperor tile at its stack position from gamedatas.
+     *
+     * Until the Emperor is placed this round (gamedatas.emperorPlacement is null)
+     * the top tile is shown face-up (its two positions visible, hover to enlarge);
+     * after placement the revealed tile is discarded and the (shorter) stack is
+     * shown face-down.
+     */
+    setupEmperorStack() {
+        const gd = this.gamedatas || {};
+        const tile = gd.emperorTopTile || null;
+        const placed = gd.emperorPlacement || null;
+        // Face up before the Emperor is placed this round; face-down afterwards.
+        this.renderEmperorTile(tile, placed === null);
     }
 
     ///////////////////////////////////////////////////
@@ -356,13 +494,42 @@ export class Game {
     }
     
     // TODO: from this point and below, you can write your game notifications handling methods
-    
-    /*
-    Example:
-    async notif_cardPlayed( args ) {
-        // Note: args contains the arguments specified during you "notifyAllPlayers" / "notifyPlayer" PHP call
-        
-        // TODO: play the card in the user interface.
+
+    /**
+     * Handle the "emperorPlaced" notification: re-render the Emperor figure and
+     * the (shrunk) face-down stack after the first player places the Emperor,
+     * without a page refresh. BGA does not re-run setup() on a state change, so
+     * the placement must be drawn here.
+     *
+     * @param {{
+     *   emperorId: string, gridX: number, gridY: number,
+     *   left: number, top: number,
+     *   stackLeft: number | null, stackTop: number | null, stackCount: number
+     * }} args
+     */
+    async notif_emperorPlaced(args) {
+        // The top tile was discarded and the Emperor placed on the Forum: replace
+        // the old figure/stack with the new state.
+        this.removeEmperorElements();
+        this.renderEmperorFigure({
+            emperorId: args.emperorId,
+            gridX: args.gridX,
+            gridY: args.gridY,
+            left: args.left,
+            top: args.top,
+        });
+        // Re-draw the stack (now one tile shorter) face-down, unless it is
+        // exhausted (null position from the backend). The revealed tile has been
+        // discarded, so the next top tile shows its back.
+        if (args.stackLeft != null && args.stackTop != null) {
+            this.renderEmperorTile(
+                {
+                    left: args.stackLeft,
+                    top: args.stackTop,
+                    count: args.stackCount,
+                },
+                false
+            );
+        }
     }
-    */
 }
