@@ -191,6 +191,394 @@ class EmperorPhase {
     }
 }
 
+/**
+ * ForumTurn arguments (ForumTurn::getArgs): the active player's turn state.
+ *
+ * @typedef {Object} ForumTurnArgs
+ * @property {number}           playerId             the active player's id
+ * @property {number|null}      patricianCol         column of the placed Patrician (null before placement)
+ * @property {number|null}      patricianRow         row of the placed Patrician (null before placement)
+ * @property {{col:number,row:number,left:number,top:number}|null} patrician the placed Patrician with board coords (null before placement)
+ * @property {string|null}      colActionId          the column action's id (null before placement)
+ * @property {number|null}      colActionStatus      0 pending, 1 performed, 2 forfeited
+ * @property {string|null}      rowActionId          the row action's id (null before placement)
+ * @property {number|null}      rowActionStatus      0 pending, 1 performed, 2 forfeited
+ * @property {boolean}          achievementClaimed   whether an Achievement was claimed this turn
+ * @property {Array<{col:number,row:number,left:number,top:number}>} unoccupiedCells unoccupied grid cells with board coords
+ */
+
+/**
+ * ForumTurn: one player's turn in the Forum Phase.
+ *
+ * The active player places a Patrician on an unoccupied Forum cell (clicking a
+ * highlighted cell), which unlocks two actions (the column and row actions);
+ * each is performed (transitioning to its action sub-state, which returns here)
+ * or forfeited (+1 coin); one Achievement may be claimed; then the turn ends.
+ *
+ * Unlike EmperorPhase (one action that always leaves the state), ForumTurn has
+ * several in-state actions, each of which re-enters this state. So
+ * onEnteringState is idempotent: it clears any previously rendered elements
+ * before re-rendering, which also handles the return from an action sub-state
+ * (BGA does not re-run setup on a state change, so the turn UI is drawn here).
+ */
+class ForumTurn {
+    /**
+     * @param {Game} game
+     * @param {Bga} bga
+     */
+    constructor(game, bga) {
+        this.game = game;
+        this.bga = bga;
+        /** @type {HTMLElement[]} highlighted unoccupied cells to remove */
+        this._cellEls = [];
+        /** @type {HTMLElement|null} the placed-Patrician marker to remove */
+        this._patricianEl = null;
+        /** @type {HTMLElement|null} the turn action bar to remove */
+        this._barEl = null;
+    }
+
+    /**
+     * @param {ForumTurnArgs} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    onEnteringState(args, isCurrentPlayerActive) {
+        // Idempotent re-render (in-state actions and action sub-states re-enter
+        // this state without going through onLeavingState).
+        this.clearElements();
+
+        this.bga.statusBar.setTitle(
+            isCurrentPlayerActive
+                ? _('${you} are in your Forum turn: place a Patrician, then resolve its two actions')
+                : _('${actplayer} is in their Forum turn')
+        );
+
+        this.renderGrid(args, isCurrentPlayerActive);
+        this.renderPatrician(args);
+        this.renderActionBar(args, isCurrentPlayerActive);
+    }
+
+    /**
+     * @param {ForumTurnArgs} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    onLeavingState(args, isCurrentPlayerActive) {
+        this.clearElements();
+    }
+
+    /** Remove every element this state rendered (cells, Patrician, action bar). */
+    clearElements() {
+        this._cellEls.forEach((el) => el.remove());
+        this._cellEls = [];
+        this._patricianEl?.remove();
+        this._patricianEl = null;
+        this._barEl?.remove();
+        this._barEl = null;
+    }
+
+    /**
+     * Render the unoccupied Forum grid cells as clickable spots. Only the active
+     * player, and only before the Patrician is placed, can click a cell to place
+     * the Patrician (actPlacePatrician). The board coords come from the backend.
+     *
+     * @param {ForumTurnArgs} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    renderGrid(args, isCurrentPlayerActive) {
+        if (!isCurrentPlayerActive) {
+            return;
+        }
+        if (args.patricianCol != null) {
+            // The Patrician is already placed; no more cells are clickable.
+            return;
+        }
+
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return;
+        }
+
+        (args.unoccupiedCells || []).forEach((cell) => {
+            const el = document.createElement('div');
+            el.className = 'nr-forum-cell';
+            el.title = _('Place a Patrician here');
+            el.style.left = `${cell.left}%`;
+            el.style.top = `${cell.top}%`;
+            el.addEventListener('click', () => this.onCellClick(cell.col, cell.row));
+
+            board.appendChild(el);
+            this._cellEls.push(el);
+        });
+    }
+
+    /**
+     * Render the placed Patrician marker on its Forum grid cell (all players see
+     * it; only the active player's turn draws it here, but it is harmless for
+     * spectators since it reflects the backend's placed Patrician).
+     *
+     * @param {ForumTurnArgs} args
+     */
+    renderPatrician(args) {
+        const board = document.getElementById('nr-board');
+        if (!board || !args.patrician) {
+            return;
+        }
+
+        const el = document.createElement('div');
+        el.className = 'nr-patrician';
+        el.title = _('Patrician');
+        el.style.left = `${args.patrician.left}%`;
+        el.style.top = `${args.patrician.top}%`;
+
+        board.appendChild(el);
+        this._patricianEl = el;
+    }
+
+    /**
+     * Render the turn action bar: the two unlocked actions (Perform / Forfeit
+     * each, or a "(performed)"/"(forfeited)" label once resolved), plus Claim
+     * Achievement (once per turn) and End Turn (enabled only when both actions
+     * are resolved). Shown only to the active player, after the Patrician is
+     * placed.
+     *
+     * @param {ForumTurnArgs} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    renderActionBar(args, isCurrentPlayerActive) {
+        if (!isCurrentPlayerActive) {
+            return;
+        }
+        if (args.patricianCol == null) {
+            // No Patrician yet; there are no actions to resolve.
+            return;
+        }
+
+        const bar = document.createElement('div');
+        bar.className = 'nr-turn-bar';
+
+        this.appendActionButton(bar, args.colActionId, args.colActionStatus);
+        this.appendActionButton(bar, args.rowActionId, args.rowActionStatus);
+
+        // Claim Achievement (once per turn, before or after the Patrician).
+        const claimBtn = document.createElement('button');
+        if (args.achievementClaimed) {
+            claimBtn.textContent = _('Achievement claimed');
+            claimBtn.disabled = true;
+        } else {
+            claimBtn.textContent = _('Claim Achievement');
+            claimBtn.addEventListener('click', () => this.onClaimAchievement());
+        }
+        bar.appendChild(claimBtn);
+
+        // End Turn, enabled only when both actions are performed or forfeited.
+        const bothResolved = [args.colActionStatus, args.rowActionStatus].every(
+            (s) => s === 1 || s === 2
+        );
+        const endBtn = document.createElement('button');
+        endBtn.textContent = _('End Turn');
+        if (!bothResolved) {
+            endBtn.disabled = true;
+        } else {
+            endBtn.addEventListener('click', () => this.onEndTurn());
+        }
+        bar.appendChild(endBtn);
+
+        // Place the bar just under the board (so it moves with the board).
+        const board = document.getElementById('nr-board');
+        if (board && board.parentElement) {
+            board.parentElement.insertBefore(bar, board.nextSibling);
+        }
+        this._barEl = bar;
+    }
+
+    /**
+     * Append one action's group (its name plus Perform/Forfeit buttons, or a
+     * "(performed)"/"(forfeited)" label once resolved) to the action bar.
+     *
+     * @param {HTMLElement} bar the action bar container
+     * @param {string|null} actionId the action id (e.g. "action-trade"); skip if null
+     * @param {number|null} status 0 pending, 1 performed, 2 forfeited
+     */
+    appendActionButton(bar, actionId, status) {
+        if (actionId == null) {
+            return;
+        }
+
+        const group = document.createElement('span');
+        group.className = 'nr-action-group';
+
+        const name = document.createElement('span');
+        name.className = 'nr-action-name';
+        name.textContent = ForumTurn.actionLabel(actionId);
+        group.appendChild(name);
+
+        if (status === 1) {
+            const done = document.createElement('span');
+            done.className = 'nr-action-done';
+            done.textContent = _('(performed)');
+            group.appendChild(done);
+        } else if (status === 2) {
+            const done = document.createElement('span');
+            done.className = 'nr-action-forfeited';
+            done.textContent = _('(forfeited)');
+            group.appendChild(done);
+        } else {
+            // Pending: offer Perform and Forfeit.
+            const performBtn = document.createElement('button');
+            performBtn.textContent = _('Perform');
+            performBtn.addEventListener('click', () => this.onPerformAction(actionId));
+            group.appendChild(performBtn);
+
+            const forfeitBtn = document.createElement('button');
+            forfeitBtn.textContent = _('Forfeit');
+            forfeitBtn.addEventListener('click', () => this.onForfeitAction(actionId));
+            group.appendChild(forfeitBtn);
+        }
+
+        bar.appendChild(group);
+    }
+
+    /**
+     * Map an action id (e.g. "action-trade") to a display label ("Trade").
+     *
+     * @param {string} actionId
+     * @returns {string}
+     */
+    static actionLabel(actionId) {
+        return (actionId || '')
+            .replace(/^action-/, '')
+            .replace(/\b\w/g, (c) => c.toUpperCase());
+    }
+
+    /**
+     * @param {number} col grid column 0-3
+     * @param {number} row grid row 0-3
+     */
+    onCellClick(col, row) {
+        this.bga.actions.performAction('actPlacePatrician', { col, row }).then(() => {});
+    }
+
+    /**
+     * @param {string} actionId the action id to perform (e.g. "action-trade")
+     */
+    onPerformAction(actionId) {
+        this.bga.actions.performAction('actPerformAction', { actionId }).then(() => {});
+    }
+
+    /**
+     * @param {string} actionId the action id to forfeit
+     */
+    onForfeitAction(actionId) {
+        this.bga.actions.performAction('actForfeitAction', { actionId }).then(() => {});
+    }
+
+    onClaimAchievement() {
+        // The skeleton records the claim without the real Mosaic logic.
+        this.bga.actions.performAction('actClaimAchievement', { mosaicCell: '' }).then(() => {});
+    }
+
+    onEndTurn() {
+        this.bga.actions.performAction('actEndTurn', {}).then(() => {});
+    }
+}
+
+/**
+ * Base class for the eight Forum action sub-states.
+ *
+ * In the orchestration skeleton each action is a stub that immediately returns
+ * to the player's turn (ForumTurn), so there is no per-action UI yet — only a
+ * status-bar message (the action may be entered and left within a single state
+ * change, so the message is mostly for debugging). The real per-action UI
+ * (sub-choices) is a later step; see docs/game-states.md §4.4. Each concrete
+ * action subclass overrides actionLabel() to name itself.
+ */
+class ActionStateBase {
+    /**
+     * @param {Game} game
+     * @param {Bga} bga
+     */
+    constructor(game, bga) {
+        this.game = game;
+        this.bga = bga;
+    }
+
+    /**
+     * @param {Object} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    onEnteringState(args, isCurrentPlayerActive) {
+        // Skeleton: no per-action UI. Just announce the action on the status bar.
+        // (The action name is not a standard clienttranslate placeholder, so it is
+        // interpolated into a plain string rather than a _() template.)
+        const who = isCurrentPlayerActive ? _('You') : _('${actplayer}');
+        this.bga.statusBar.setTitle(`${this.actionLabel()} action (skeleton) — ${who}`);
+    }
+
+    /**
+     * The human-readable name of this action, overridden by each subclass.
+     *
+     * @returns {string}
+     */
+    actionLabel() {
+        return 'Action';
+    }
+}
+
+/** Trade action (skeleton stub). */
+class TradeAction extends ActionStateBase {
+    actionLabel() {
+        return 'Trade';
+    }
+}
+
+/** Upgrade action (skeleton stub). */
+class UpgradeAction extends ActionStateBase {
+    actionLabel() {
+        return 'Upgrade';
+    }
+}
+
+/** Petition action (skeleton stub; the nested action in the real game). */
+class PetitionAction extends ActionStateBase {
+    actionLabel() {
+        return 'Petition';
+    }
+}
+
+/** Recruit action (skeleton stub). */
+class RecruitAction extends ActionStateBase {
+    actionLabel() {
+        return 'Recruit';
+    }
+}
+
+/** Sail action (skeleton stub). */
+class SailAction extends ActionStateBase {
+    actionLabel() {
+        return 'Sail';
+    }
+}
+
+/** Build action (skeleton stub). */
+class BuildAction extends ActionStateBase {
+    actionLabel() {
+        return 'Build';
+    }
+}
+
+/** Race action (skeleton stub). */
+class RaceAction extends ActionStateBase {
+    actionLabel() {
+        return 'Race';
+    }
+}
+
+/** Produce action (skeleton stub). */
+class ProduceAction extends ActionStateBase {
+    actionLabel() {
+        return 'Produce';
+    }
+}
+
 export class Game {
     /**
      * @param {Bga} bga
@@ -202,6 +590,30 @@ export class Game {
         // Declare the State classes
         this.emperorPhase = new EmperorPhase(this, bga);
         this.bga.states.register('EmperorPhase', this.emperorPhase);
+
+        // Forum Phase: the per-player turn (place Patrician, resolve 2 actions,
+        // claim an Achievement, end turn) and its eight action sub-states.
+        this.forumTurn = new ForumTurn(this, bga);
+        this.bga.states.register('ForumTurn', this.forumTurn);
+
+        this.tradeAction = new TradeAction(this, bga);
+        this.bga.states.register('TradeAction', this.tradeAction);
+        this.upgradeAction = new UpgradeAction(this, bga);
+        this.bga.states.register('UpgradeAction', this.upgradeAction);
+        this.petitionAction = new PetitionAction(this, bga);
+        this.bga.states.register('PetitionAction', this.petitionAction);
+        this.recruitAction = new RecruitAction(this, bga);
+        this.bga.states.register('RecruitAction', this.recruitAction);
+        this.sailAction = new SailAction(this, bga);
+        this.bga.states.register('SailAction', this.sailAction);
+        this.buildAction = new BuildAction(this, bga);
+        this.bga.states.register('BuildAction', this.buildAction);
+        this.raceAction = new RaceAction(this, bga);
+        this.bga.states.register('RaceAction', this.raceAction);
+        this.produceAction = new ProduceAction(this, bga);
+        this.bga.states.register('ProduceAction', this.produceAction);
+        // NOTE: the GAME states (ForumPhase, CleanupPhase, NextPlayer, EndScore)
+        // have no JS counterpart — the framework runs them server-side.
 
         // Uncomment the next line to show debug informations about state changes in the console. Remove before going to production!
         // this.bga.states.logger = console.log;

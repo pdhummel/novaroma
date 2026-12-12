@@ -5,11 +5,23 @@ declare(strict_types=1);
 namespace Bga\Games\NovaRoma\States;
 
 use Bga\GameFramework\StateType;
+use Bga\GameFramework\States\GameState;
 use Bga\Games\NovaRoma\Game;
 
-class NextPlayer extends \Bga\GameFramework\States\GameState
+/**
+ * Turn-end router for the Forum Phase.
+ *
+ * After a player ends their turn (ForumTurn::actEndTurn), this state decides
+ * what happens next:
+ *   - per-turn offer refreshes (Follower / Shipping / Building / Basic Estate)
+ *     for the player who just finished — TODO: those offers are not modelled yet
+ *     (a later step; design doc §7);
+ *   - if every player has placed all 3 Patricians this round, the Forum Phase
+ *     ends and the game moves to the Cleanup Phase;
+ *   - otherwise, activate the next player (clockwise) and start their turn.
+ */
+class NextPlayer extends GameState
 {
-
     function __construct(
         protected Game $game,
     ) {
@@ -21,28 +33,31 @@ class NextPlayer extends \Bga\GameFramework\States\GameState
     }
 
     /**
-     * Game state action, example content.
+     * Turn-end routing.
      *
-     * The onEnteringState method of state `nextPlayer` is called everytime the current game state is set to `nextPlayer`.
+     * @param int $activePlayerId the player who just finished their turn
+     * @return class-string<GameState> the next state (ForumTurn or CleanupPhase)
      */
-    function onEnteringState(int $activePlayerId) {
-
-        // Give some extra time to the active player when he completed an action
+    function onEnteringState(int $activePlayerId)
+    {
+        // Give a little extra time to the player who just completed a turn
+        // (matches the original NextPlayer behaviour).
         $this->game->giveExtraTime($activePlayerId);
-        
-        $this->game->activeNextPlayer();
 
-        // Go to another gamestate.
-        //
-        // NOTE: this "advance to the next player" helper belongs to the Forum
-        // Phase (per-player turns), which is not implemented yet. Until then it
-        // is unreached; it returns to the ForumPhase stub so the reference stays
-        // valid. When the Forum Phase is implemented, return its per-turn state.
-        $gameEnd = false; // Here, we would detect if the game is over to make the appropriate transition
-        if ($gameEnd) {
-            return EndScore::class;
-        } else {
-            return ForumPhase::class;
+        // Per-turn offer refreshes (Follower / Shipping / Building / Basic
+        // Estate) for the player who just finished. TODO: these offers are not
+        // modelled yet (a later step); see the design doc §7.
+
+        // End the Forum Phase once every player has placed all 3 Patricians.
+        $round = $this->game->getRound();
+        $placed = $this->game->countPatriciansThisRound($round);
+        $needed = Game::PATRICIANS_PER_ROUND * $this->game->playerCount();
+        if ($placed >= $needed) {
+            return CleanupPhase::class;
         }
+
+        // Otherwise activate the next player (clockwise) and start their turn.
+        $this->game->activeNextPlayer();
+        return ForumTurn::class;
     }
 }

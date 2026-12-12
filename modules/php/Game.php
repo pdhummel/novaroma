@@ -49,15 +49,31 @@ class Game extends \Bga\GameFramework\Table
     /**
      * Number of rounds in a standard game (rulebook: "The game lasts 5 Rounds").
      */
-    private const ROUND_COUNT = 5;
+    public const ROUND_COUNT = 5;
+
+    /**
+     * Patricians each player places per round (rulebook p.3 / p.7: "3
+     * Patricians"). A round's Forum Phase ends once every player has placed all
+     * of them (NextPlayer compares the placement count to
+     * PATRICIANS_PER_ROUND x playerCount).
+     */
+    public const PATRICIANS_PER_ROUND = 3;
 
     /**
      * The three phases of each round, in order (rulebook gameplay section).
      * Stored as the "phase" global var and exposed via getAllDatas.
      */
-    private const PHASE_EMPEROR = 'emperor';
-    private const PHASE_FORUM   = 'forum';
-    private const PHASE_CLEANUP = 'cleanup';
+    public const PHASE_EMPEROR = 'emperor';
+    public const PHASE_FORUM   = 'forum';
+    public const PHASE_CLEANUP = 'cleanup';
+
+    /**
+     * Status of one of the two actions a Patrician unlocks during a Forum turn
+     * (stored per action in the "current_turn" global, see the turn helpers).
+     */
+    public const TURN_ACTION_PENDING   = 0;
+    public const TURN_ACTION_PERFORMED = 1;
+    public const TURN_ACTION_FORFEITED = 2;
 
     /**
      * Starting coins for the 1st/2nd/3rd/4th player (clockwise from the First
@@ -508,6 +524,289 @@ class Game extends \Bga\GameFramework\Table
                 $players[$id][$r] = (int) ($player[$r] ?? 0);
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Public global-state accessors for the states (thin wrappers over the
+    // modern $this->bga->globals typed store; see initGameGlobalVars /
+    // getGameGlobalVars).
+    // -------------------------------------------------------------------------
+
+    /**
+     * The current round (1..ROUND_COUNT).
+     *
+     * @return int
+     */
+    public function getRound(): int
+    {
+        return (int) $this->bga->globals->get('round', 1);
+    }
+
+    /**
+     * @return void
+     */
+    public function setRound(int $round): void
+    {
+        $this->bga->globals->set('round', $round);
+    }
+
+    /**
+     * The current phase (one of the PHASE_* constants).
+     *
+     * @return string
+     */
+    public function getPhase(): string
+    {
+        return (string) $this->bga->globals->get('phase', self::PHASE_EMPEROR);
+    }
+
+    /**
+     * @param string $phase one of the PHASE_* constants
+     * @return void
+     */
+    public function setPhase(string $phase): void
+    {
+        $this->bga->globals->set('phase', $phase);
+    }
+
+    /**
+     * The round's first player (the First Player Token holder).
+     *
+     * @return int
+     */
+    public function getFirstPlayer(): int
+    {
+        return (int) $this->bga->globals->get('first_player', 0);
+    }
+
+    /**
+     * Number of players in the game (from the player table).
+     *
+     * @return int
+     */
+    public function playerCount(): int
+    {
+        $rows = $this->getCollectionFromDb("SELECT COUNT(*) AS n FROM `player`");
+        $row = $this->firstRow($rows);
+        return $row === null ? 0 : (int) ($row['n'] ?? 0);
+    }
+
+    // -------------------------------------------------------------------------
+    // Forum placement helpers (skeleton). Durable board state for the current
+    // round lives in the `forum_placement` table: a cell is occupied if it has a
+    // row, and the count of patrician rows this round drives the "all placed"
+    // check that ends the Forum Phase. Power calculation (the design doc's power
+    // formula) is a later step; these helpers only record placements and answer
+    // occupancy / count / slot questions.
+    // -------------------------------------------------------------------------
+
+    /**
+     * Clear this round's Forum placements (a fresh Forum for the round). The
+     * skeleton's equivalent of Cleanup step 3 ("recall Patricians"); the full
+     * Cleanup Phase will also do this.
+     *
+     * @return void
+     */
+    public function resetForumPlacements(): void
+    {
+        static::DbQuery(
+            "DELETE FROM `forum_placement` WHERE `round` = " . (int) $this->getRound()
+        );
+    }
+
+    /**
+     * Record a Patrician placement on the Forum for the current round.
+     *
+     * @param int $playerId the placing player
+     * @param int $col      Forum grid column 0-3 (ForumArea::EMPEROR_GRID_SIDE)
+     * @param int $row      Forum grid row 0-3
+     * @return void
+     * @throws \RuntimeException if the cell is out of range or already occupied
+     */
+    public function placePatrician(int $playerId, int $col, int $row): void
+    {
+        $side = ForumArea::EMPEROR_GRID_SIDE;
+        if ($col < 0 || $col >= $side || $row < 0 || $row >= $side) {
+            throw new \RuntimeException(
+                sprintf('Forum cell out of range: (%d, %d)', $col, $row)
+            );
+        }
+        $round = $this->getRound();
+        if ($this->isCellOccupied($round, $col, $row)) {
+            throw new \RuntimeException(
+                sprintf('Forum cell (%d, %d) is already occupied', $col, $row)
+            );
+        }
+        $placedOrder = $this->countPatriciansThisRound($round) + 1;
+        static::DbQuery(
+            sprintf(
+                "INSERT INTO `forum_placement` (`round`, `player_id`, `col`, `row`, `kind`, `placed_order`) " .
+                "VALUES (%d, %d, %d, %d, 1, %d)",
+                $round,
+                $playerId,
+                $col,
+                $row,
+                $placedOrder
+            )
+        );
+    }
+
+    /**
+     * Whether a Forum cell is occupied this round (by any piece).
+     *
+     * @return bool
+     */
+    public function isCellOccupied(int $round, int $col, int $row): bool
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT `id` FROM `forum_placement` " .
+            "WHERE `round` = " . (int) $round .
+            " AND `col` = " . (int) $col .
+            " AND `row` = " . (int) $row .
+            " LIMIT 1"
+        );
+        return $this->firstRow($rows) !== null;
+    }
+
+    /**
+     * Number of Patrician placements this round (drives the "all 3xPlayers
+     * placed" check that ends the Forum Phase).
+     *
+     * @return int
+     */
+    public function countPatriciansThisRound(int $round): int
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT COUNT(*) AS n FROM `forum_placement` " .
+            "WHERE `round` = " . (int) $round . " AND `kind` = 1"
+        );
+        $row = $this->firstRow($rows);
+        return $row === null ? 0 : (int) ($row['n'] ?? 0);
+    }
+
+    /**
+     * The action id occupying a given Forum slot (from the shuffled forum_action
+     * table laid down at setup). All 8 slots are filled at setup, so this should
+     * never be null in play; null is returned defensively.
+     *
+     * @param int $slotId Forum slot 0-7 (top row 0-3, right column 4-7)
+     * @return string|null the action id, e.g. "action-trade"
+     */
+    public function getActionIdForSlot(int $slotId): ?string
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT `action_id_str` FROM `forum_action` WHERE `slot_id` = " . (int) $slotId . " LIMIT 1"
+        );
+        $row = $this->firstRow($rows);
+        return $row === null ? null : (string) $row['action_id_str'];
+    }
+
+    // -------------------------------------------------------------------------
+    // In-progress turn helpers (skeleton). The current turn's progress lives in
+    // the "current_turn" global (a JSON blob) so it survives the trip through the
+    // action sub-states (BGA state args do not persist across a transition). The
+    // turn records the placed Patrician, the two actions it unlocked and their
+    // status (see the TURN_ACTION_* constants), and whether an Achievement was
+    // claimed.
+    // -------------------------------------------------------------------------
+
+    /**
+     * The current turn's progress (an empty array before a turn starts).
+     *
+     * @return array<string, mixed>
+     */
+    public function getCurrentTurn(): array
+    {
+        $turn = $this->bga->globals->get('current_turn', []);
+        return is_array($turn) ? $turn : [];
+    }
+
+    /**
+     * @param array<string, mixed> $turn
+     * @return void
+     */
+    public function setCurrentTurn(array $turn): void
+    {
+        $this->bga->globals->set('current_turn', $turn);
+    }
+
+    /**
+     * Clear the in-progress turn (called when a turn ends).
+     *
+     * @return void
+     */
+    public function clearCurrentTurn(): void
+    {
+        $this->bga->globals->set('current_turn', []);
+    }
+
+    /**
+     * Mark the action identified by $actionId as performed in the current turn
+     * (matching it against the column or row action the Patrician unlocked).
+     *
+     * @param string $actionId the action id, e.g. "action-trade"
+     * @return void
+     */
+    public function markActionPerformed(string $actionId): void
+    {
+        $turn = $this->getCurrentTurn();
+        if (($turn['col_action_id_str'] ?? null) === $actionId) {
+            $turn['col_action_status'] = self::TURN_ACTION_PERFORMED;
+        } elseif (($turn['row_action_id_str'] ?? null) === $actionId) {
+            $turn['row_action_status'] = self::TURN_ACTION_PERFORMED;
+        }
+        $this->setCurrentTurn($turn);
+    }
+
+    /**
+     * Forfeit one of the two actions a Patrician unlocked: mark it forfeited and
+     * give the player 1 Coin (rulebook p.7). No Followers/powers may be used on a
+     * forfeited action.
+     *
+     * @param int    $playerId the acting player
+     * @param string $actionId the action id, e.g. "action-trade"
+     * @return void
+     */
+    public function forfeitAction(int $playerId, string $actionId): void
+    {
+        $turn = $this->getCurrentTurn();
+        if (($turn['col_action_id_str'] ?? null) === $actionId) {
+            $turn['col_action_status'] = self::TURN_ACTION_FORFEITED;
+        } elseif (($turn['row_action_id_str'] ?? null) === $actionId) {
+            $turn['row_action_status'] = self::TURN_ACTION_FORFEITED;
+        }
+        $this->setCurrentTurn($turn);
+        $this->addCoins($playerId, 1);
+    }
+
+    /**
+     * Record that the player claimed an Achievement this turn (rulebook p.14,
+     * once per turn). Skeleton stub: the real Mosaic logic (validating the
+     * requirement, instant rewards, line completion) is a later step.
+     *
+     * @param int    $playerId   the acting player
+     * @param string $mosaicCell the claimed mosaic cell (unused by the skeleton)
+     * @return void
+     */
+    public function claimAchievement(int $playerId, string $mosaicCell = ''): void
+    {
+        $turn = $this->getCurrentTurn();
+        $turn['achievement_claimed'] = 1;
+        $this->setCurrentTurn($turn);
+    }
+
+    /**
+     * Add coins to a player's pile (coins are not capped, unlike goods /
+     * influence).
+     *
+     * @return void
+     */
+    private function addCoins(int $playerId, int $amount): void
+    {
+        static::DbQuery(
+            "UPDATE `player` SET `player_coins` = `player_coins` + " . (int) $amount .
+            " WHERE `player_id` = " . (int) $playerId
+        );
     }
 
     /*

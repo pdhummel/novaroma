@@ -190,5 +190,103 @@
     background-color: rgba(255, 255, 255, 0.4);
 }
 
+/* A highlighted, clickable Forum grid cell for Patrician placement (active
+ * player only, before the Patrician is placed).
+ *
+ * The ForumTurn state renders one of these on each unoccupied cell of the 4x4
+ * inner grid (from ForumTurn::getArgs). Clicking one performs actPlacePatrician.
+ * Sized to the Forum grid cell so the highlight lines up with the action tiles
+ * and the Emperor figure (same box as .nr-emperor-position).
+ */
+.nr-forum-cell {
+    position: absolute;
+    width: 5.4%;
+    height: 5.4%;
+    cursor: pointer;
+    border: 1px dashed rgba(120, 200, 255, 0.85);
+    background-color: rgba(120, 200, 255, 0.12);
+    border-radius: 3px;
+    z-index: 4;
+}
+
+.nr-forum-cell:hover {
+    background-color: rgba(120, 200, 255, 0.4);
+}
+
+/* The placed Patrician figure (a small marker on its Forum grid cell).
+ *
+ * Drawn on the cell the active player chose this turn. The position (left/top)
+ * is applied as an INLINE style by Game.js ForumTurn.onEnteringState, which reads
+ * it from the backend (ForumTurn::getArgs -> ForumArea::emperorGridPosition).
+ * There is no Patrician sprite yet, so the marker is a plain colored disc; the
+ * real art is a later step.
+ */
+.nr-patrician {
+    position: absolute;
+    width: 4.6%;
+    height: 4.6%;
+    border-radius: 50%;
+    background-color: rgba(220, 180, 120, 0.9);
+    border: 1px solid rgba(0, 0, 0, 0.5);
+    pointer-events: none;
+    z-index: 5;
+}
+
+/* The turn action bar (a horizontal strip of buttons under the board).
+ *
+ * Shown only to the active player while a Patrician is placed and its two actions
+ * are not both resolved. Each unlocked action gets a "Perform" and a "Forfeit"
+ * button (or a "(done)"/"(forfeited)" label once resolved); plus "Claim
+ * Achievement" (once per turn) and "End Turn" (enabled only when both actions are
+ * resolved). Rendered by Game.js ForumTurn.onEnteringState.
+ */
+.nr-turn-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin: 12px auto 0;
+    max-width: 950px;
+    padding: 8px 12px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 6px;
+    background-color: rgba(0, 0, 0, 0.3);
+}
+
+.nr-turn-bar button {
+    padding: 6px 12px;
+    font-size: 13px;
+    cursor: pointer;
+    border: 1px solid rgba(255, 255, 255, 0.4);
+    border-radius: 4px;
+    background-color: rgba(255, 255, 255, 0.12);
+    color: #fff;
+}
+
+.nr-turn-bar button:disabled {
+    cursor: default;
+    opacity: 0.45;
+}
+
+.nr-turn-bar .nr-action-group {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    padding-right: 8px;
+    border-right: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+.nr-turn-bar .nr-action-name {
+    font-weight: bold;
+    margin-right: 4px;
+}
+
+.nr-turn-bar .nr-action-done {
+    color: #9f9;
+}
+
+.nr-turn-bar .nr-action-forfeited {
+    color: #f99;
+}
 
 

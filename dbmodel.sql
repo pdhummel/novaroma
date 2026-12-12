@@ -132,3 +132,33 @@ ALTER TABLE `player` ADD `player_coins`      SMALLINT UNSIGNED NOT NULL DEFAULT 
 ALTER TABLE `player` ADD `player_influence`  TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Influence level (0-8, over 8 becomes 1 coin each)';
 ALTER TABLE `player` ADD `player_artisans`   TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Artisans currently held';
 ALTER TABLE `player` ADD `player_patricians` TINYINT UNSIGNED NOT NULL DEFAULT 3 COMMENT 'Patrician tokens in supply (3 at setup)';
+
+
+-- Forum placements for the current round (Patricians, and later Legionnaires in
+-- the 2P / Solo variants). This is the durable board state the Forum turn loop
+-- needs: a cell is occupied if it has a row here, and the count of patrician
+-- rows this round drives the "all 3 per player placed" check that ends the Forum
+-- Phase (see NextPlayer). Rows are recalled (deleted) at the start of the next
+-- round.
+--
+-- A Patrician on the Forum inner 4x4 grid (col/row 0-3) unlocks the action in the
+-- slot at the end of its column (top row, slot = col) and its row (right column,
+-- slot = 4 + row). See ForumArea and docs/game-states.md.
+--
+-- Columns:
+--   round        : the round the piece was placed in
+--   player_id    : the player who placed the piece
+--   col / row    : the Forum grid cell (0-3 each, see ForumArea::EMPEROR_GRID_SIDE)
+--   kind         : 1 = patrician, 2 = legionnaire (2P / Solo only, a later step)
+--   placed_order : the order within the round (1..3xPlayers among patricians)
+CREATE TABLE IF NOT EXISTS `forum_placement` (
+  `id`           INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `round`        TINYINT UNSIGNED NOT NULL COMMENT 'Round the piece was placed in',
+  `player_id`    INT UNSIGNED NOT NULL COMMENT 'Player who placed the piece',
+  `col`          TINYINT UNSIGNED NOT NULL COMMENT 'Forum grid column 0-3',
+  `row`          TINYINT UNSIGNED NOT NULL COMMENT 'Forum grid row 0-3',
+  `kind`         TINYINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '1 = patrician, 2 = legionnaire',
+  `placed_order` SMALLINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Order within the round (1..3xPlayers)',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_forum_placement_cell` (`round`, `col`, `row`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;

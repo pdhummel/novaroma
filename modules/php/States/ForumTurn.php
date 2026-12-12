@@ -1,0 +1,407 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Bga\Games\NovaRoma\States;
+
+use Bga\GameFramework\StateType;
+use Bga\GameFramework\States\GameState;
+use Bga\GameFramework\States\PossibleAction;
+use Bga\GameFramework\UserException;
+use Bga\Games\NovaRoma\ForumArea;
+use Bga\Games\NovaRoma\Game;
+
+/**
+ * A player's turn in the Forum Phase (each player has 3 per round).
+ *
+ * On a turn the active player (rulebook p.7):
+ *   - places ONE Patrician on an unoccupied Forum cell; that Patrician unlocks
+ *     the two actions at the end of its column (the action in slot `col`, the
+ *     top row) and its row (the action in slot `4 + row`, the right column);
+ *   - performs or forfeits each of those two actions (any order; each fully
+ *     resolved before the next; partial / forfeit allowed);
+ *   - may claim one Achievement (before or after the Patrician);
+ * then ends the turn.
+ *
+ * Turn progress is kept in the "current_turn" global (via Game helpers) so it
+ * survives the trip through the action sub-states — BGA state args do not persist
+ * across a transition. Each action is its own sub-state (TradeAction, ...);
+ * performing one transitions to it and returns here. Forfeiting and the (stubbed)
+ * Achievement claim are handled inline in this state.
+ *
+ * This is the orchestration skeleton: the eight action sub-states are stubs that
+ * just return here (ActionStateBase); the real action logic (and the power
+ * calculation) is a later step.
+ */
+class ForumTurn extends GameState
+{
+    function __construct(
+        protected Game $game,
+    ) {
+        parent::__construct($game,
+            id: 25,
+            type: StateType::ACTIVE_PLAYER,
+        );
+    }
+
+    /**
+     * The turn state for the front end: the active player, the placed Patrician
+     * (if any) and the two actions it unlocked with their status, whether an
+     * Achievement has been claimed, and the unoccupied Forum cells.
+     *
+     * @return array<string, mixed>
+     */
+    public function getArgs(): array
+    {
+        $turn = $this->game->getCurrentTurn();
+        $round = $this->game->getRound();
+
+        // The active player is the one whose turn this is (stored in current_turn
+        // when the turn started). 0 if the turn is uninitialised.
+        $playerId = (int) ($turn['player_id'] ?? 0);
+
+        // Unoccupied Forum cells (the 4x4 inner grid minus the occupied ones).
+        // Each carries its board coordinates (from ForumArea) so the front end
+        // can render the cell verbatim, exactly as EmperorPhase does for the
+        // Emperor positions — the backend is the single source of truth for
+        // geometry.
+        $unoccupied = [];
+        $side = ForumArea::EMPEROR_GRID_SIDE;
+        for ($col = 0; $col < $side; $col++) {
+            for ($row = 0; $row < $side; $row++) {
+                if (!$this->game->isCellOccupied($round, $col, $row)) {
+                    $cell = ForumArea::emperorGridPosition($col, $row);
+                    $unoccupied[] = [
+                        'col'  => $col,
+                        'row'  => $row,
+                        'left' => $cell['x'],
+                        'top'  => $cell['y'],
+                    ];
+                }
+            }
+        }
+
+        // The placed Patrician's cell (with board coordinates) for rendering, or
+        // null before it is placed.
+        $patrician = null;
+        if (($turn['patrician_col'] ?? null) !== null && ($turn['patrician_row'] ?? null) !== null) {
+            $cell = ForumArea::emperorGridPosition((int)$turn['patrician_col'], (int)$turn['patrician_row']);
+            $patrician = [
+                'col'  => (int)$turn['patrician_col'],
+                'row'  => (int)$turn['patrician_row'],
+                'left' => $cell['x'],
+                'top'  => $cell['y'],
+            ];
+        }
+
+        return [
+            'playerId'           => $playerId,
+            'patricianCol'       => $turn['patrician_col'] ?? null,
+            'patricianRow'       => $turn['patrician_row'] ?? null,
+            'patrician'          => $patrician,
+            'colActionId'        => $turn['col_action_id_str'] ?? null,
+            'colActionStatus'    => $turn['col_action_status'] ?? null,
+            'rowActionId'        => $turn['row_action_id_str'] ?? null,
+            'rowActionStatus'    => $turn['row_action_status'] ?? null,
+            'achievementClaimed' => (bool) ($turn['achievement_claimed'] ?? 0),
+            'unoccupiedCells'    => $unoccupied,
+        ];
+    }
+
+    /**
+     * Forum turn entry: start a fresh turn for the active player on the first
+     * entry (when no turn is in progress); leave an in-progress turn untouched
+     * (this runs again each time an action sub-state returns here).
+     *
+     * @param int $activePlayerId the active player (the one whose turn this is)
+     * @return void
+     */
+    public function onEnteringState(int $activePlayerId)
+    {
+        $turn = $this->game->getCurrentTurn();
+        if (!empty($turn)) {
+            // A turn is already in progress (we returned from an action
+            // sub-state); leave it as-is.
+            return;
+        }
+        // First entry: start a fresh turn for the active player.
+        $this->game->setCurrentTurn($this->newTurn($activePlayerId));
+    }
+
+    /**
+     * Place the player's Patrician on an unoccupied Forum cell (col, row). This
+     * unlocks the two actions at the end of that column and row (any order, each
+     * fully resolved before the next).
+     *
+     * @param int $col            Forum grid column 0-3
+     * @param int $row            Forum grid row 0-3
+     * @param int $activePlayerId the acting player
+     * @return void
+     * @throws UserException if the Patrician was already placed
+     */
+    #[PossibleAction]
+    public function actPlacePatrician(int $col, int $row, int $activePlayerId): void
+    {
+        $turn = $this->game->getCurrentTurn();
+        if ($turn['patrician_col'] !== null) {
+            throw new UserException('You have already placed your Patrician this turn');
+        }
+
+        // Record the placement (validates range + occupancy) and compute the two
+        // actions it unlocks: the column action (slot `col`, top row) and the row
+        // action (slot `4 + row`, right column). See ForumArea.
+        $this->game->placePatrician($activePlayerId, $col, $row);
+        $colActionId = $this->game->getActionIdForSlot($col);
+        $rowActionId = $this->game->getActionIdForSlot(ForumArea::SPRITE_COLS + $row);
+
+        $turn['patrician_col'] = $col;
+        $turn['patrician_row'] = $row;
+        $turn['col_action_id_str'] = $colActionId;
+        $turn['col_action_status'] = Game::TURN_ACTION_PENDING;
+        $turn['row_action_id_str'] = $rowActionId;
+        $turn['row_action_status'] = Game::TURN_ACTION_PENDING;
+        $this->game->setCurrentTurn($turn);
+
+        $this->bga->notify->all(
+            'patricianPlaced',
+            clienttranslate('${player_name} places a Patrician'),
+            [
+                'player_id'   => $activePlayerId,
+                'player_name' => $this->game->getPlayerNameById($activePlayerId),
+                'col'         => $col,
+                'row'         => $row,
+            ]
+        );
+    }
+
+    /**
+     * Perform one of the two actions the Patrician unlocked. This marks the
+     * action performed and transitions to the action's sub-state, which (as a
+     * skeleton stub) returns here. (The power calculation is a later step; the
+     * skeleton ignores it.)
+     *
+     * @param string $actionId       the action id, e.g. "action-trade"
+     * @param int    $activePlayerId the acting player
+     * @return class-string<GameState> the action sub-state
+     * @throws UserException if the action is not one of the two unlocked or is
+     *   already resolved
+     */
+    #[PossibleAction]
+    public function actPerformAction(string $actionId, int $activePlayerId)
+    {
+        $status = $this->pendingActionStatus($actionId);
+        // A null status means the action is not one of the two unlocked this turn.
+        if ($status === null) {
+            throw new UserException('That action is not available this turn');
+        }
+        if ($status !== Game::TURN_ACTION_PENDING) {
+            throw new UserException('That action has already been resolved');
+        }
+
+        // Skeleton: mark the action performed here (the real action logic, and
+        // the marking, move into the action sub-state in a later step).
+        $this->game->markActionPerformed($actionId);
+
+        return $this->actionStateFor($actionId);
+    }
+
+    /**
+     * Forfeit one of the two actions the Patrician unlocked: +1 Coin, no
+     * Followers/powers (rulebook p.7).
+     *
+     * @param string $actionId       the action id, e.g. "action-trade"
+     * @param int    $activePlayerId the acting player
+     * @return void
+     * @throws UserException if the action is not one of the two unlocked or is
+     *   already resolved
+     */
+    #[PossibleAction]
+    public function actForfeitAction(string $actionId, int $activePlayerId): void
+    {
+        $status = $this->pendingActionStatus($actionId);
+        if ($status === null) {
+            throw new UserException('That action is not available this turn');
+        }
+        if ($status !== Game::TURN_ACTION_PENDING) {
+            throw new UserException('That action has already been resolved');
+        }
+        $this->game->forfeitAction($activePlayerId, $actionId);
+    }
+
+    /**
+     * Claim one Achievement (rulebook p.14, once per turn, before or after the
+     * Patrician). Skeleton stub: records the claim; the real Mosaic logic is a
+     * later step.
+     *
+     * @param string $mosaicCell     the claimed mosaic cell (unused by the skeleton)
+     * @param int    $activePlayerId the acting player
+     * @return void
+     * @throws UserException if an Achievement was already claimed this turn
+     */
+    #[PossibleAction]
+    public function actClaimAchievement(string $mosaicCell, int $activePlayerId): void
+    {
+        $turn = $this->game->getCurrentTurn();
+        if (!empty($turn['achievement_claimed'])) {
+            throw new UserException('You have already claimed an Achievement this turn');
+        }
+        $this->game->claimAchievement($activePlayerId, $mosaicCell);
+    }
+
+    /**
+     * End the turn: legal only after the Patrician is placed and both actions
+     * are resolved (performed or forfeited). Then hand off to the turn-end router
+     * (NextPlayer).
+     *
+     * @param int $activePlayerId the acting player
+     * @return class-string<GameState> the next state (NextPlayer)
+     * @throws UserException if the turn is not complete
+     */
+    #[PossibleAction]
+    public function actEndTurn(int $activePlayerId)
+    {
+        $turn = $this->game->getCurrentTurn();
+        if ($turn['patrician_col'] === null) {
+            throw new UserException('You must place your Patrician before ending your turn');
+        }
+        $resolved = static fn (?int $status): bool =>
+            $status === Game::TURN_ACTION_PERFORMED || $status === Game::TURN_ACTION_FORFEITED;
+        if (!$resolved($turn['col_action_status'] ?? null)) {
+            throw new UserException('You must resolve the column action (perform or forfeit) before ending your turn');
+        }
+        if (!$resolved($turn['row_action_status'] ?? null)) {
+            throw new UserException('You must resolve the row action (perform or forfeit) before ending your turn');
+        }
+
+        // The turn is complete; clear it and hand off to the turn-end router.
+        $this->game->clearCurrentTurn();
+        return NextPlayer::class;
+    }
+
+    /**
+     * Zombie mode: a (quit) active player still must place a Patrician and
+     * resolve the turn. Place a random unoccupied Patrician, forfeit both
+     * actions (the simplest legal completion), and end the turn.
+     *
+     * @param int $playerId the (quit) player
+     * @return class-string<GameState> the next state
+     */
+    function zombie(int $playerId)
+    {
+        $turn = $this->game->getCurrentTurn();
+        // Ensure a turn exists for this player (in case we enter mid-turn).
+        if (empty($turn) || ($turn['player_id'] ?? 0) !== $playerId) {
+            $this->game->setCurrentTurn($this->newTurn($playerId));
+            $turn = $this->game->getCurrentTurn();
+        }
+
+        // Place a Patrician on a random unoccupied cell if not already placed.
+        if ($turn['patrician_col'] === null) {
+            $cells = $this->unoccupiedCells();
+            if ($cells !== []) {
+                [$col, $row] = $cells[array_rand($cells)];
+                $this->actPlacePatrician($col, $row, $playerId);
+            }
+        }
+
+        // Forfeit both actions if still pending, then end the turn.
+        $turn = $this->game->getCurrentTurn();
+        if (($turn['col_action_status'] ?? null) === Game::TURN_ACTION_PENDING) {
+            $this->actForfeitAction((string) $turn['col_action_id_str'], $playerId);
+        }
+        if (($turn['row_action_status'] ?? null) === Game::TURN_ACTION_PENDING) {
+            $this->actForfeitAction((string) $turn['row_action_id_str'], $playerId);
+        }
+
+        return $this->actEndTurn($playerId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    /**
+     * A fresh (unstarted) turn record for a player.
+     *
+     * @return array<string, mixed>
+     */
+    private function newTurn(int $playerId): array
+    {
+        return [
+            'player_id'           => $playerId,
+            'patrician_col'       => null,
+            'patrician_row'       => null,
+            'col_action_id_str'   => null,
+            'col_action_status'   => null,
+            'row_action_id_str'   => null,
+            'row_action_status'   => null,
+            'achievement_claimed' => 0,
+        ];
+    }
+
+    /**
+     * The status of the action $actionId in the current turn, if it is one of the
+     * two the Patrician unlocked (column or row); null otherwise.
+     *
+     * @param string $actionId the action id, e.g. "action-trade"
+     * @return int|null one of the TURN_ACTION_* statuses, or null if not unlocked
+     */
+    private function pendingActionStatus(string $actionId): ?int
+    {
+        $turn = $this->game->getCurrentTurn();
+        if (($turn['col_action_id_str'] ?? null) === $actionId) {
+            return $turn['col_action_status'] ?? null;
+        }
+        if (($turn['row_action_id_str'] ?? null) === $actionId) {
+            return $turn['row_action_status'] ?? null;
+        }
+        return null;
+    }
+
+    /**
+     * The unoccupied Forum cells (the 4x4 inner grid minus the occupied ones).
+     *
+     * @return array<int, array{col: int, row: int}>
+     */
+    private function unoccupiedCells(): array
+    {
+        $round = $this->game->getRound();
+        $cells = [];
+        $side = ForumArea::EMPEROR_GRID_SIDE;
+        for ($col = 0; $col < $side; $col++) {
+            for ($row = 0; $row < $side; $row++) {
+                if (!$this->game->isCellOccupied($round, $col, $row)) {
+                    $cells[] = [$col, $row];
+                }
+            }
+        }
+        return $cells;
+    }
+
+    /**
+     * Map an action id (e.g. "action-trade") to its sub-state class. The eight
+     * actions are stubs (ActionStateBase) in this skeleton.
+     *
+     * @param string $actionId the action id
+     * @return class-string<GameState>
+     * @throws UserException if the action id is unknown
+     */
+    private function actionStateFor(string $actionId): string
+    {
+        $map = [
+            'action-recruit'  => RecruitAction::class,
+            'action-build'    => BuildAction::class,
+            'action-produce'  => ProduceAction::class,
+            'action-sail'     => SailAction::class,
+            'action-race'     => RaceAction::class,
+            'action-petition' => PetitionAction::class,
+            'action-trade'    => TradeAction::class,
+            'action-upgrade'  => UpgradeAction::class,
+        ];
+        $state = $map[$actionId] ?? null;
+        if ($state === null) {
+            throw new UserException("Unknown action: $actionId");
+        }
+        return $state;
+    }
+}
