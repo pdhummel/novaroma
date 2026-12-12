@@ -97,6 +97,7 @@
  */
 /**
  * @typedef {Gamedatas<NovaRomaPlayer> & {
+ *   me: number,
  *   forumActionPlacement: ForumActionPlacement[],
  *   emperorTopTile: EmperorTopTile | null,
  *   emperorPlacement: EmperorPlacement | null,
@@ -663,37 +664,55 @@ export class Game {
         console.log("Starting game setup", gamedatas);
         this.gamedatas = gamedatas;
 
-        // Example to add a div on the game area
-        this.bga.gameArea.getElement().insertAdjacentHTML('beforeend', `
+        // Layout, top to bottom (see the CSS for #nr-top / #nr-board /
+        // #nr-other-players):
+        //   1. #nr-top            — the viewing player's own board, with an empty
+        //                           Mosaic slot beside it (the Mosaic board is
+        //                           added later; the slot is reserved now so the
+        //                           side-by-side layout is already in place).
+        //   2. #nr-board          — the main game board (the Forum + Emperor area).
+        //   3. #nr-other-players  — the other players' boards, stacked.
+        const gameArea = this.bga.gameArea.getElement();
+        gameArea.insertAdjacentHTML('beforeend', `
+            <div id="nr-top">
+                <div id="nr-self-board"></div>
+                <div id="nr-self-mosaic"></div>
+            </div>
             <div id="nr-board"></div>
-        `);
-        
-        this.bga.gameArea.getElement().insertAdjacentHTML('beforeend', `
-            <div id="player-tables"></div>
+            <div id="nr-other-players"></div>
         `);
 
-        // Setting up player boards
-        Object.values(gamedatas.players).forEach(player => {
-            // example of setting up players boards
-            this.bga.playerPanels.getElement(Number(player.id)).insertAdjacentHTML('beforeend', `
-                <span id="energy-player-counter-${player.id}"></span> Energy
+        // Which player is viewing this page: their board goes at the top (self);
+        // everyone else goes below the main board. The backend sends `me`
+        // (the viewing player's id) in gamedatas.
+        const meId = Number((this.gamedatas && this.gamedatas.me) || 0);
+
+        // Render each player's board and put it in the right region.
+        Object.values(gamedatas.players).forEach((player) => {
+            const playerId = Number(player.id);
+
+            // BGA-native per-player panel (the energy counter, wired to the
+            // backend playerEnergy counter). Kept as the framework example.
+            this.bga.playerPanels.getElement(playerId).insertAdjacentHTML('beforeend', `
+                <span id="energy-player-counter-${playerId}"></span> Energy
             `);
             const counter = new ebg.counter();
-            counter.create(`energy-player-counter-${player.id}`, {
+            counter.create(`energy-player-counter-${playerId}`, {
                 value: player.energy,
                 playerCounter: 'energy',
-                playerId: Number(player.id)
+                playerId: playerId,
             });
 
-            // example of adding a div for each player
-            document.getElementById('player-tables').insertAdjacentHTML('beforeend', `
-                <div id="player-table-${player.id}">
-                    <strong>${player.name}</strong>
-                    <div>Player zone content goes here</div>
-                </div>
-            `);
+            // The viewing player's board goes in the top region; the others go
+            // below the main board.
+            const container = (meId && playerId === meId)
+                ? document.getElementById('nr-self-board')
+                : document.getElementById('nr-other-players');
+            if (container) {
+                container.appendChild(this.createPlayerBoard(player));
+            }
         });
-        
+
         // Set up action tiles in the Forum Area
         this.setupActionTiles();
 
@@ -891,6 +910,76 @@ export class Game {
         const placed = gd.emperorPlacement || null;
         // Face up before the Emperor is placed this round; face-down afterwards.
         this.renderEmperorTile(tile, placed === null);
+    }
+
+    // -------------------------------------------------------------------------
+    // Player boards.
+    // -------------------------------------------------------------------------
+
+    /**
+     * Player colour -> player-board image base name. The four game colours
+     * (gameinfos.jsonc `player_colors`) map to the four board images:
+     *   800080 -> purple, ffff00 -> yellow, add8e6 (light) -> blue, ffc0cb -> pink.
+     *
+     * @type {Record<string, string>}
+     */
+    static PLAYER_BOARD_IMAGES = {
+        '800080': 'purple',
+        'ffff00': 'yellow',
+        'add8e6': 'blue',
+        'ffc0cb': 'pink',
+    };
+
+    /**
+     * Resolve the player-board image base name for a player colour, e.g.
+     * "800080" -> "purple". The colour is normalised (an optional leading '#'
+     * is dropped and it is lower-cased) so the match is robust to how BGA
+     * stores it; an unknown colour falls back to the first entry of
+     * PLAYER_BOARD_IMAGES.
+     *
+     * The image file itself (img/<name>-player-board.jpg) is set in CSS via a
+     * [data-board="<name>"] rule on the art element — exactly like the action
+     * and Emperor tiles (whose background-image lives in CSS and JS only picks
+     * the sprite cell). That keeps the URL resolved relative to the stylesheet,
+     * not the page base URL.
+     *
+     * @param {string} color the player's colour (6-digit hex, optional '#')
+     * @returns {string} the image base name, e.g. "purple"
+     */
+    static playerBoardName(color) {
+        const key = String(color == null ? '' : color).replace('#', '').toLowerCase();
+        return Game.PLAYER_BOARD_IMAGES[key] || Object.values(Game.PLAYER_BOARD_IMAGES)[0];
+    }
+
+    /**
+     * Build the DOM for one player's board: the player's name over the coloured
+     * player-board art. The colour -> image name is resolved here (the single
+     * source of truth for which art shows for which colour, mirroring ForumArea
+     * / PlayerBoard); the image file is set in CSS via the art's data-board
+     * attribute (so the URL resolves relative to the stylesheet, like every
+     * other background image in this game).
+     *
+     * @param {NovaRomaPlayer} player
+     * @returns {HTMLElement}
+     */
+    createPlayerBoard(player) {
+        const playerId = Number(player.id);
+
+        const board = document.createElement('div');
+        board.className = 'nr-player-board';
+        board.id = `player-board-${playerId}`;
+
+        const name = document.createElement('div');
+        name.className = 'nr-player-board-name';
+        name.textContent = player.name;
+        board.appendChild(name);
+
+        const art = document.createElement('div');
+        art.className = 'nr-player-board-art';
+        art.dataset.board = Game.playerBoardName(player.color);
+        board.appendChild(art);
+
+        return board;
     }
 
     ///////////////////////////////////////////////////

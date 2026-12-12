@@ -1271,10 +1271,15 @@ class Game extends \Bga\GameFramework\Table
         $result = [];
         // WARNING: We must only return information visible by the current player (using $currentPlayerId).
 
+        // Which player is viewing this page: the "self" board goes at the top of
+        // the screen and the others are rendered below the main board. BGA calls
+        // getAllDatas with the viewing player's id, so this is "me".
+        $result['me'] = (int) $currentPlayerId;
+
         // Get information about players, including each player's resources
         // (goods, coins, influence, artisans, patricians) added in dbmodel.sql.
         $result["players"] = $this->getCollectionFromDb(
-            "SELECT `player_id` AS `id`, `player_score` AS `score`, " .
+            "SELECT `player_id` AS `id`, `player_name` AS `name`, `player_color` AS `color`, `player_score` AS `score`, " .
             "`player_wheat` AS `wheat`, `player_wine` AS `wine`, " .
             "`player_stone` AS `stone`, `player_wood` AS `wood`, " .
             "`player_horse` AS `horse`, `player_coins` AS `coins`, " .

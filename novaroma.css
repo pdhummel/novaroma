@@ -289,4 +289,112 @@
     color: #f99;
 }
 
+/* ============ Player boards ============
+ *
+ * Layout (top -> bottom), see Game.js setup():
+ *   #nr-top            the viewing player's own board, beside an empty Mosaic
+ *                      slot (reserved for the Mosaic board that comes later)
+ *   #nr-board          the main game board (rendered by setup; see above)
+ *   #nr-other-players  the other players' boards, stacked
+ *
+ * Each player's board is the same structure (a name + the coloured board art),
+ * so the self board and the other players' boards share
+ * .nr-player-board / .nr-player-board-art.
+ */
+
+/* Top region: the viewing player's board beside the (empty) Mosaic slot. */
+#nr-top {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    justify-content: center;
+    align-items: stretch;
+    max-width: 950px;   /* matches #nr-board so the layout stays aligned */
+    margin: 0 auto 16px;
+}
+
+/* The viewing player's own board takes the width left of the Mosaic slot. */
+#nr-self-board {
+    flex: 1 1 620px;
+    min-width: 0;
+}
+
+/* The empty Mosaic slot beside the self board. The Mosaic board fills this
+ * later; for now it is a reserved, empty (dashed) box so the side-by-side
+ * layout is already in place. */
+#nr-self-mosaic {
+    flex: 0 0 240px;
+    min-height: 120px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px dashed rgba(255, 255, 255, 0.3);
+    border-radius: 6px;
+    background-color: rgba(255, 255, 255, 0.04);
+}
+
+/* A faint caption so the empty slot reads as "the Mosaic goes here". */
+#nr-self-mosaic::before {
+    content: 'Mosaic';
+    color: rgba(255, 255, 255, 0.35);
+    font-size: 13px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+/* One player's board: the player's name above the coloured board art. */
+.nr-player-board {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+
+.nr-player-board-name {
+    font-weight: bold;
+    color: #fff;
+    margin-bottom: 4px;
+    text-align: center;
+}
+
+/* The coloured board art (img/<colour>-player-board.jpg). The images are
+ * 3025 x 1607 (~1.88:1 wide), so the art keeps that aspect ratio and scales
+ * with its container. */
+.nr-player-board-art {
+    width: 100%;
+    aspect-ratio: 3025 / 1607;
+    background-size: 100% 100%;
+    background-repeat: no-repeat;
+    background-position: center;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 6px;
+}
+
+/* The four player-board images, selected by the art's data-board attribute
+ * (set in Game.js createPlayerBoard from the player colour, via
+ * playerBoardName). Defining the background-image here in CSS — not inline in
+ * JS — keeps the URL resolved relative to this stylesheet, exactly like the
+ * main board and the action / Emperor tiles (whose JS only sets the sprite
+ * cell). This is why the boards render instead of staying blank. */
+.nr-player-board-art[data-board="purple"] { background-image: url('img/purple-player-board.jpg'); }
+.nr-player-board-art[data-board="yellow"] { background-image: url('img/yellow-player-board.jpg'); }
+.nr-player-board-art[data-board="blue"]   { background-image: url('img/blue-player-board.jpg'); }
+.nr-player-board-art[data-board="pink"]   { background-image: url('img/pink-player-board.jpg'); }
+
+/* The other players' boards, stacked below the main board. */
+#nr-other-players {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    justify-content: center;
+    max-width: 950px;
+    margin: 16px auto 0;
+}
+
+/* Other players' boards are compact strips, unlike the wide self board. */
+#nr-other-players .nr-player-board {
+    flex: 1 1 260px;
+    min-width: 0;
+    max-width: 300px;
+}
+
 

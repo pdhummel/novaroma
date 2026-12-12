@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Nova Roma — player board layout (self at top / mosaic slot / others below)</title>
+<!--
+    Standalone preview of the player-board layout added in Game.js setup().
+    It loads the REAL novaroma.css (so #nr-top / #nr-board / #nr-other-players
+    and .nr-player-board* are exactly as in the game) and renders the three
+    regions with the four coloured player boards, mirroring Game.js
+    createPlayerBoard() / playerBoardName(). The board art is chosen by CSS via
+    the [data-board] attribute (the stylesheet's [data-board] rules resolve the
+    image URL), exactly like the real game.
+
+    Open this file directly in a browser (or screenshot it) to see the layout
+    without a live game. Use the buttons to choose which player is "me"
+    (the board that goes at the top).
+-->
+<!-- The real game CSS. Its url('img/...') paths resolve relative to the CSS
+     file (the game root), so the main board and board art load correctly. -->
+<link rel="stylesheet" href="../novaroma.css">
+<style>
+    body { font-family: sans-serif; margin: 12px; color: #222; }
+    h3 { margin: 0 0 4px; }
+    p { max-width: 960px; }
+    code { background: #eee; padding: 1px 4px; border-radius: 3px; }
+    .controls { max-width: 960px; margin: 8px 0 16px; font: 13px/1.4 monospace; }
+    .controls button { margin-right: 6px; padding: 4px 10px; cursor: pointer; }
+    .controls button.active { font-weight: bold; background: #4a9; color: #fff; border-color: #4a9; }
+    /* A stand-in main board (the real one is a 2048px jpg); keep the same box
+       so the vertical rhythm matches the real game. */
+    #nr-board { background-color: #cfc; }
+</style>
+</head>
+<body>
+    <h3>Player board layout — self at top, empty Mosaic slot, others below</h3>
+    <p>Top-to-bottom: <code>#nr-top</code> (the viewing player's board + an empty
+       Mosaic slot), <code>#nr-board</code> (the main game board), then
+       <code>#nr-other-players</code> (the other players). Colours follow
+       <code>gameinfos.jsonc</code>
+       <code>player_colors</code>: purple / yellow / light-blue / pink.</p>
+
+    <div class="controls">
+        "Me" (board shown at the top):
+        <button data-color="800080">purple</button>
+        <button data-color="ffff00">yellow</button>
+        <button data-color="add8e6">blue</button>
+        <button data-color="ffc0cb">pink</button>
+    </div>
+
+    <div id="game-area"></div>
+
+<script>
+// ---- The four players, in the same colours as gameinfos.player_colors. ----
+const PLAYERS = [
+    { id: 1, name: 'Player 1', color: '800080', energy: 2 }, // purple
+    { id: 2, name: 'Player 2', color: 'ffff00', energy: 2 }, // yellow
+    { id: 3, name: 'Player 3', color: 'add8e6', energy: 2 }, // light blue
+    { id: 4, name: 'Player 4', color: 'ffc0cb', energy: 2 }, // pink
+];
+
+// ---- Faithful copies of the Game.js helpers (image path adjusted for test/). ----
+const PLAYER_BOARD_IMAGES = {
+    '800080': 'purple',
+    'ffff00': 'yellow',
+    'add8e6': 'blue',
+    'ffc0cb': 'pink',
+};
+function playerBoardName(color) {
+    const key = String(color == null ? '' : color).replace('#', '').toLowerCase();
+    return PLAYER_BOARD_IMAGES[key] || Object.values(PLAYER_BOARD_IMAGES)[0];
+}
+function createPlayerBoard(player) {
+    const playerId = Number(player.id);
+    const board = document.createElement('div');
+    board.className = 'nr-player-board';
+    board.id = `player-board-${playerId}`;
+
+    const name = document.createElement('div');
+    name.className = 'nr-player-board-name';
+    name.textContent = player.name;
+    board.appendChild(name);
+
+    const art = document.createElement('div');
+    art.className = 'nr-player-board-art';
+    // The image file is chosen by CSS via [data-board] (see novaroma.css), so
+    // the URL resolves relative to the stylesheet — same as the real game.
+    art.dataset.board = playerBoardName(player.color);
+    board.appendChild(art);
+    return board;
+}
+
+// ---- Mirror Game.js setup() layout for a chosen "me" colour. ----
+function setup(meColor) {
+    const gameArea = document.getElementById('game-area');
+    gameArea.innerHTML = '';
+    gameArea.insertAdjacentHTML('beforeend', `
+        <div id="nr-top">
+            <div id="nr-self-board"></div>
+            <div id="nr-self-mosaic"></div>
+        </div>
+        <div id="nr-board"></div>
+        <div id="nr-other-players"></div>
+    `);
+
+    const meId = PLAYERS.find((p) => p.color === meColor)?.id || 0;
+    PLAYERS.forEach((player) => {
+        const container = (meId && Number(player.id) === meId)
+            ? document.getElementById('nr-self-board')
+            : document.getElementById('nr-other-players');
+        container.appendChild(createPlayerBoard(player));
+    });
+}
+
+// ---- Wire the "me" chooser buttons. ----
+const buttons = Array.from(document.querySelectorAll('.controls button'));
+buttons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+        buttons.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        setup(btn.dataset.color);
+    });
+});
+buttons[0].classList.add('active');
+setup(buttons[0].dataset.color);
+</script>
+</body>
+</html>
