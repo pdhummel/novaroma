@@ -77,10 +77,30 @@
  * @property {number} top       board Y position, % of board
  */
 /**
+ * One cell of a player's 3x3 Estate grid (the Production Area), as produced by
+ * the backend (Game::getEstateGrid / getEstateGridState). The grid columns are
+ * labelled stone/wood/wheat (colLabel) and the rows coin/wine/horse
+ * (rowLabel); `label` is "colLabel / rowLabel". A tile occupies the cell when
+ * `occupied` is true (otherwise tile_id_str / tile_name are null). The front
+ * end renders these verbatim.
+ *
+ * @typedef {Object} EstateGridCell
+ * @property {number}       col         grid column 0-2 (0 = stone, 1 = wood, 2 = wheat)
+ * @property {number}       row         grid row 0-2 (0 = coin, 1 = wine, 2 = horse)
+ * @property {string}       colLabel    the column resource label (stone/wood/wheat)
+ * @property {string}       rowLabel    the row resource label (coin/wine/horse)
+ * @property {string}       label       "colLabel / rowLabel"
+ * @property {string|null}  tile_id_str DOM id of the tile, or null when the cell is empty
+ * @property {string|null}  tile_name   human readable name, or null when the cell is empty
+ * @property {number}       facing      0 = face-up, 1 = face-down (a used single-use tile)
+ * @property {boolean}      occupied    whether a tile occupies the cell
+ */
+/**
  * @typedef {Gamedatas<NovaRomaPlayer> & {
  *   forumActionPlacement: ForumActionPlacement[],
  *   emperorTopTile: EmperorTopTile | null,
- *   emperorPlacement: EmperorPlacement | null
+ *   emperorPlacement: EmperorPlacement | null,
+ *   estateGrids: { [playerId: number]: EstateGridCell[] }
  * }} NovaRomaGamedatas
  */
 /**

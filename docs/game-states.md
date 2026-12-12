@@ -14,7 +14,7 @@ below). Source of truth for existing code: `modules/php/States/*`,
 ## 1. Design principles
 
 1. **One PHP state class per state.** Matches the existing pattern
-   (`EmperorPhase`, `ForumPhase`, `NextPlayer`, `EndScore`, `GameEnd`). Each is a
+   (`EmperorPhase`, `ForumPhase`, `ForumTurn`, `NextPlayer`, `EndScore`). Each is a
    `GameState` subclass with an `id`, a `StateType`, and (for player states)
    `#[PossibleAction]` methods.
 2. **`ACTIVE_PLAYER` for any state with a player choice; `GAME` for
@@ -91,7 +91,7 @@ below). Source of truth for existing code: `modules/php/States/*`,
                               │  11 scoring steps       │   │ (framework)     │
                               └────────────────────────┘   └─────────────────┘
 
-  95 GameEnd — existing catch-all; see §4.8 (retire or keep as final park).
+  95 GameEnd — REMOVED 2026-12-12 (was a catch-all park; see §4.8).
 ```
 
 **Loop invariants.** The outer loop is `EmperorPhase → ForumPhase → (ForumTurn /
@@ -118,7 +118,7 @@ the inner loop (a turn performs up to two actions, each a sub-state).
 | 46 | `RaceAction`           | `ACTIVE_PLAYER` | current player           | Advance Hippodrome tokens, pay horses, take golden-wheel reward. **(new)** |
 | 47 | `ProduceAction`        | `ACTIVE_PLAYER` | current player           | Hire and/or place Artisans. **(new)**                           |
 | 90 | `NextPlayer`           | `GAME`          | — (sets next player)     | Turn-end router: per-turn offer refresh, then next player or Cleanup. **(exists, repurpose)** |
-| 95 | `GameEnd`              | `GAME`          | —                        | End-of-game catch-all/park. **(exists — see §4.8)**             |
+| 95 | ~~`GameEnd`~~ (removed) | ~~(was `ACTIVE_PLAYER`)~~ | —                  | Removed 2026-12-12 — was a catch-all park (see §4.8).          |
 | 98 | `EndScore`             | `GAME`          | —                        | 11 scoring steps → `ST_END_GAME`. **(stub → scoring)**          |
 | 99 | `ST_END_GAME`          | (framework)     | —                        | Terminal. Framework constant.                                    |
 
@@ -509,9 +509,15 @@ boundaries.)
 ### 6.2 New tables (for the states to operate on)
 
 These support the turn and the Forum. The **offer/contract/Achievement/
-Estate/Hippodrome/ship/Mosaic** tables are part of the broader (not-yet-built)
+Hippodrome/ship/Mosaic** tables are part of the broader (not-yet-built)
 build — see the project memory — and are listed here only where a state depends
 on them.
+
+> **Estate tile grid (built).** The per-player 3x3 Estate grid (the Production
+> Area) is now modelled: `PlayerBoard` (single source of truth for the grid
+> geometry/labels and the goods/influence/Artisan caps) and the `estate_tile`
+> table (one row per placed tile). The Estate-tile *mechanics* (tile types,
+> effects, sprite) are still a later step; see §6.3.
 
 **`forum_placement`** — durable board state for the current round (one row per
 placed Patrician or Legionnaire; cleared/recalled in `CleanupPhase` step 3).
@@ -564,6 +570,17 @@ testability and because it is read/written across `setState` boundaries.)*
 governs a line"), `emperor_stack` / `emperor_placement` (Emperor, already
 wired), `player` (the 9 resource columns already added: 5 goods, coins,
 influence, artisans, patricians).
+
+`estate_tile` (the 3x3 Estate grid on each player's board — built): one row per
+placed tile, `player_id` + `grid_x`/`grid_y` (column 0-2 = stone/wood/wheat, row
+0-2 = coin/wine/horse) + `tile_id_str`/`tile_name` + `facing` (0 up / 1 down).
+Backed by `Game::getEstateGrid` / `getEstateGridState` / `placeEstateTile` /
+`removeEstateTile` / `replaceEstateTile` and the capped resource helpers
+(`getGood`/`setGood`/`addGood`, `getInfluence`/`setInfluence`/`addInfluence`
+with the over-8→coins rule, `getArtisans`/`setArtisans`/`addArtisans`). The
+`player` resource columns are the goods/influence/Artisan trackers of the same
+board; caps and grid geometry live in `PlayerBoard` (single source of truth).
+Exposed to the front end via `gamedatas.estateGrids` (keyed by player id).
 
 ---
 
@@ -675,8 +692,8 @@ Each new JS state class follows the `EmperorPhase` template: a constructor
    `PetitionAction`, not `ForumTurn`, so the petition is marked performed first
    (§4.4.3). Confirm this is the desired UX (the player sees "Petition → Trade"
    rather than "Trade" directly).
-5. **`GameEnd` (95) fate** — retire as a catch-all once `EndScore` is real
-   (§4.8); delete vs. keep as a final display state.
+5. **`GameEnd` (95) fate — RESOLVED (2026-12-12): deleted.** No state routed to
+   it, and its `ACTIVE_PLAYER`-without-`zombie()` form broke `createGame` (see §4.8).
 6. **2P/Solo board coordinates** — the neutral blocks, non-player Hippodrome
    tokens, and AI piece placements need board `%` coordinates (a
    `ForumArea`/board-class concern, not a state concern).

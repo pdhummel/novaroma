@@ -162,3 +162,37 @@ CREATE TABLE IF NOT EXISTS `forum_placement` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_forum_placement_cell` (`round`, `col`, `row`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;
+
+
+-- Estate tiles placed on a player's board (the 3x3 Production Area grid).
+--
+-- Each player's board has a 3x3 grid of Estate-tile slots (the Production
+-- Area). The columns are labelled Stone, Wood, Wheat (left to right) and the
+-- rows are labelled Coin, Wine, Horse (top to bottom), so a cell is identified
+-- by (grid_x = column, grid_y = row). A cell holds at most one tile, and a
+-- tile (tile_id_str) sits in at most one cell (the two UNIQUE keys).
+--
+-- The geometry and labels come from Bga\Games\NovaRoma\PlayerBoard (single
+-- source of truth); this table only records which tile occupies which cell and
+-- its facing. The Estate-tile mechanics (tile types, effects, sprite) are a
+-- later step. See Game::getEstateGrid / placeEstateTile / removeEstateTile.
+--
+-- Columns:
+--   player_id   : the owner of the tile
+--   grid_x      : the Estate grid column 0-2 (0 = stone, 1 = wood, 2 = wheat)
+--   grid_y      : the Estate grid row 0-2 (0 = coin, 1 = wine, 2 = horse)
+--   tile_id_str : DOM id of the tile, e.g. 'estate-basic-1'
+--   tile_name   : human readable tile name (optional, defaults to empty)
+--   facing      : 0 = face-up (active), 1 = face-down (a used single-use tile)
+CREATE TABLE IF NOT EXISTS `estate_tile` (
+  `id`          INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `player_id`   INT UNSIGNED NOT NULL COMMENT 'Owner of the tile',
+  `grid_x`      TINYINT UNSIGNED NOT NULL COMMENT 'Estate grid column 0-2 (0 = stone, 1 = wood, 2 = wheat)',
+  `grid_y`      TINYINT UNSIGNED NOT NULL COMMENT 'Estate grid row 0-2 (0 = coin, 1 = wine, 2 = horse)',
+  `tile_id_str` VARCHAR(32) NOT NULL COMMENT 'DOM id of the estate tile, e.g. estate-basic-1',
+  `tile_name`   VARCHAR(32) NOT NULL DEFAULT '' COMMENT 'Human readable tile name (optional)',
+  `facing`      TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 = face-up (active), 1 = face-down (used single-use)',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_estate_tile_cell` (`player_id`, `grid_x`, `grid_y`),
+  UNIQUE KEY `uq_estate_tile_id_str` (`tile_id_str`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;

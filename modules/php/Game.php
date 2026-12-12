@@ -19,6 +19,7 @@ declare(strict_types=1);
 namespace Bga\Games\NovaRoma;
 
 use Bga\Games\NovaRoma\ForumArea;
+use Bga\Games\NovaRoma\PlayerBoard;
 use Bga\Games\NovaRoma\States\EmperorPhase;
 use Bga\GameFramework\Components\Counters\PlayerCounter;
 
@@ -809,6 +810,454 @@ class Game extends \Bga\GameFramework\Table
         );
     }
 
+    // -------------------------------------------------------------------------
+    // Player board: resource trackers.
+    //
+    // The player board's goods (0-5), influence (0-8, over 8 -> 1 coin each) and
+    // Artisan pool (max 3) live as columns on the `player` table. The caps come
+    // from PlayerBoard (single source of truth); these helpers read and write
+    // them, clamping to the caps and applying the over-8-to-coins rule. Coins
+    // are never capped.
+    // -------------------------------------------------------------------------
+
+    /**
+     * Read a player's Artisan-pool count (0..ARTISAN_MAX).
+     *
+     * @param int $playerId
+     * @return int
+     */
+    public function getArtisans(int $playerId): int
+    {
+        return (int) $this->getPlayerResource($playerId, 'artisans');
+    }
+
+    /**
+     * Read a player's coins (uncapped).
+     *
+     * @param int $playerId
+     * @return int
+     */
+    public function getCoins(int $playerId): int
+    {
+        return (int) $this->getPlayerResource($playerId, 'coins');
+    }
+
+    /**
+     * Read a player's influence level (0..INFLUENCE_MAX).
+     *
+     * @param int $playerId
+     * @return int
+     */
+    public function getInfluence(int $playerId): int
+    {
+        return (int) $this->getPlayerResource($playerId, 'influence');
+    }
+
+    /**
+     * Read a good's count for a player (0..GOOD_MAX).
+     *
+     * @param int    $playerId
+     * @param string $good one of PlayerBoard::GOODS (wheat/wood/stone/wine/horse)
+     * @return int
+     * @throws \InvalidArgumentException if $good is not one of the five goods
+     */
+    public function getGood(int $playerId, string $good): int
+    {
+        if (!PlayerBoard::isGood($good)) {
+            throw new \InvalidArgumentException("Unknown good: $good");
+        }
+        return (int) $this->getPlayerResource($playerId, $good);
+    }
+
+    /**
+     * Read one raw resource column for a player (returns 0 when the player has
+     * no row). This is the shared read for getGood / getInfluence /
+     * getArtisans / getCoins; the column name is `player_` . $resource.
+     *
+     * @param int    $playerId
+     * @param string $resource a resource column suffix, e.g. "wheat" or "coins"
+     * @return int
+     */
+    private function getPlayerResource(int $playerId, string $resource): int
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT `player_" . $resource . "` AS `value` FROM `player` " .
+            "WHERE `player_id` = " . (int) $playerId . " LIMIT 1"
+        );
+        $row = $this->firstRow($rows);
+        return $row === null ? 0 : (int) ($row['value'] ?? 0);
+    }
+
+    /**
+     * Set a good's count, clamped to 0..GOOD_MAX (excess over the cap is wasted,
+     * p.3). A value below 0 is floored at 0.
+     *
+     * @param int    $playerId
+     * @param string $good one of PlayerBoard::GOODS
+     * @param int    $value the requested count (may be out of range; it is clamped)
+     * @return int the count actually stored
+     * @throws \InvalidArgumentException if $good is not one of the five goods
+     */
+    public function setGood(int $playerId, string $good, int $value): int
+    {
+        if (!PlayerBoard::isGood($good)) {
+            throw new \InvalidArgumentException("Unknown good: $good");
+        }
+        $clamped = PlayerBoard::clampGood($value);
+        static::DbQuery(
+            "UPDATE `player` SET `player_" . $good . "` = " . $clamped .
+            " WHERE `player_id` = " . (int) $playerId
+        );
+        return $clamped;
+    }
+
+    /**
+     * Change a good's count by $delta (positive to gain, negative to spend),
+     * clamped to 0..GOOD_MAX.
+     *
+     * @param int    $playerId
+     * @param string $good one of PlayerBoard::GOODS
+     * @param int    $delta the change (e.g. +2 to gain, -1 to spend)
+     * @return int the count actually stored
+     * @throws \InvalidArgumentException if $good is not one of the five goods
+     */
+    public function addGood(int $playerId, string $good, int $delta): int
+    {
+        return $this->setGood($playerId, $good, $this->getGood($playerId, $good) + $delta);
+    }
+
+    /**
+     * Set a player's influence, clamped to 0..INFLUENCE_MAX; any point over the
+     * cap becomes 1 coin each (rulebook p.8). A value below 0 is floored at 0.
+     *
+     * @param int $playerId
+     * @param int $value the requested influence (may exceed 8)
+     * @return array{influence: int, coins: int} the influence stored and the
+     *   coins added from the overflow (0 when $value <= INFLUENCE_MAX)
+     */
+    public function setInfluence(int $playerId, int $value): array
+    {
+        $resolved = PlayerBoard::splitInfluence($value);
+        static::DbQuery(
+            "UPDATE `player` SET `player_influence` = " . (int) $resolved['influence'] .
+            " WHERE `player_id` = " . (int) $playerId
+        );
+        if ($resolved['coins'] > 0) {
+            $this->addCoins($playerId, (int) $resolved['coins']);
+        }
+        return $resolved;
+    }
+
+    /**
+     * Change a player's influence by $delta (positive to gain, negative to
+     * spend), applying the over-8-to-coins rule to the resulting total.
+     *
+     * @param int $playerId
+     * @param int $delta the change (e.g. +3 to gain, -2 to spend)
+     * @return array{influence: int, coins: int}
+     */
+    public function addInfluence(int $playerId, int $delta): array
+    {
+        return $this->setInfluence($playerId, $this->getInfluence($playerId) + $delta);
+    }
+
+    /**
+     * Set the Artisan-pool count, clamped to 0..ARTISAN_MAX. A value below 0 is
+     * floored at 0; a value over the cap is reduced to ARTISAN_MAX.
+     *
+     * @param int $playerId
+     * @param int $value the requested count (may be out of range; it is clamped)
+     * @return int the count actually stored
+     */
+    public function setArtisans(int $playerId, int $value): int
+    {
+        $clamped = PlayerBoard::clampArtisans($value);
+        static::DbQuery(
+            "UPDATE `player` SET `player_artisans` = " . $clamped .
+            " WHERE `player_id` = " . (int) $playerId
+        );
+        return $clamped;
+    }
+
+    /**
+     * Change the Artisan-pool count by $delta (positive to add, negative to
+     * remove), clamped to 0..ARTISAN_MAX.
+     *
+     * @param int $playerId
+     * @param int $delta the change (e.g. +1 to hire, -1 to place)
+     * @return int the count actually stored
+     */
+    public function addArtisans(int $playerId, int $delta): int
+    {
+        return $this->setArtisans($playerId, $this->getArtisans($playerId) + $delta);
+    }
+
+    // -------------------------------------------------------------------------
+    // Player board: the 3x3 Estate tile grid (the Production Area).
+    //
+    // Geometry and labels come from PlayerBoard (single source of truth); these
+    // methods record which tile occupies which cell (estate_tile table) and read
+    // the grid for the front end. A cell holds at most one tile.
+    // -------------------------------------------------------------------------
+
+    /**
+     * The player ids in the game, ascending (from the player table).
+     *
+     * @return int[]
+     */
+    public function playerIds(): array
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT `player_id` AS `id` FROM `player` ORDER BY `player_id`"
+        );
+        $ids = [];
+        if (is_array($rows)) {
+            foreach ($rows as $row) {
+                // getCollectionFromDb may return a list of rows, rows keyed by
+                // the first column, or a single row; accept all three.
+                $ids[] = (int) (is_array($row) ? ($row['id'] ?? $row) : $row);
+            }
+        }
+        return $ids;
+    }
+
+    /**
+     * Whether a player's Estate grid cell is occupied (has a tile).
+     *
+     * @param int $playerId
+     * @param int $col grid column 0-2
+     * @param int $row grid row 0-2
+     * @return bool
+     */
+    public function isEstateCellOccupied(int $playerId, int $col, int $row): bool
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT `id` FROM `estate_tile` " .
+            "WHERE `player_id` = " . (int) $playerId .
+            " AND `grid_x` = " . (int) $col .
+            " AND `grid_y` = " . (int) $row .
+            " LIMIT 1"
+        );
+        return $this->firstRow($rows) !== null;
+    }
+
+    /**
+     * Place an Estate tile in a grid cell (the Production Area).
+     *
+     * @param int    $playerId the owner
+     * @param int    $col      grid column 0-2 (0 = stone, 1 = wood, 2 = wheat)
+     * @param int    $row      grid row 0-2 (0 = coin, 1 = wine, 2 = horse)
+     * @param string $tileId   DOM id of the tile, e.g. 'estate-basic-1'
+     * @param string $tileName human readable name (optional, defaults to '')
+     * @param int    $facing   PlayerBoard::FACING_UP (default) or FACING_DOWN
+     * @return array{col: int, row: int, tile_id_str: string, tile_name: string, facing: int}
+     * @throws \RuntimeException if the cell is out of range or already occupied
+     */
+    public function placeEstateTile(
+        int $playerId,
+        int $col,
+        int $row,
+        string $tileId,
+        string $tileName = '',
+        int $facing = PlayerBoard::FACING_UP
+    ): array {
+        if (!PlayerBoard::validateCell($col, $row)) {
+            throw new \RuntimeException(sprintf('Estate cell out of range: (%d, %d)', $col, $row));
+        }
+        if ($this->isEstateCellOccupied($playerId, $col, $row)) {
+            throw new \RuntimeException(sprintf('Estate cell (%d, %d) is already occupied', $col, $row));
+        }
+        // Normalise the facing to a valid value (any non-DOWN value is face-up).
+        $facing = $facing === PlayerBoard::FACING_DOWN
+            ? PlayerBoard::FACING_DOWN
+            : PlayerBoard::FACING_UP;
+
+        static::DbQuery(
+            sprintf(
+                "INSERT INTO `estate_tile` (`player_id`, `grid_x`, `grid_y`, `tile_id_str`, `tile_name`, `facing`) " .
+                "VALUES (%d, %d, %d, '%s', '%s', %d)",
+                (int) $playerId,
+                (int) $col,
+                (int) $row,
+                addslashes($tileId),
+                addslashes($tileName),
+                $facing
+            )
+        );
+
+        return [
+            'col'         => $col,
+            'row'         => $row,
+            'tile_id_str' => $tileId,
+            'tile_name'   => $tileName,
+            'facing'      => $facing,
+        ];
+    }
+
+    /**
+     * Remove the Estate tile from a grid cell (the tile is discarded).
+     *
+     * @param int $playerId
+     * @param int $col grid column 0-2
+     * @param int $row grid row 0-2
+     * @return void
+     * @throws \RuntimeException if the cell is out of range or empty
+     */
+    public function removeEstateTile(int $playerId, int $col, int $row): void
+    {
+        if (!PlayerBoard::validateCell($col, $row)) {
+            throw new \RuntimeException(sprintf('Estate cell out of range: (%d, %d)', $col, $row));
+        }
+        if (!$this->isEstateCellOccupied($playerId, $col, $row)) {
+            throw new \RuntimeException(sprintf('Estate cell (%d, %d) is empty', $col, $row));
+        }
+        static::DbQuery(
+            "DELETE FROM `estate_tile` " .
+            "WHERE `player_id` = " . (int) $playerId .
+            " AND `grid_x` = " . (int) $col .
+            " AND `grid_y` = " . (int) $row
+        );
+    }
+
+    /**
+     * Replace the Estate tile in a grid cell (the old tile is discarded and the
+     * new one placed), as the Upgrade action allows. The cell need not be empty.
+     *
+     * @param int    $playerId
+     * @param int    $col grid column 0-2
+     * @param int    $row grid row 0-2
+     * @param string $tileId   DOM id of the new tile
+     * @param string $tileName human readable name (optional)
+     * @param int    $facing   PlayerBoard::FACING_UP (default) or FACING_DOWN
+     * @return array{col: int, row: int, tile_id_str: string, tile_name: string, facing: int}
+     * @throws \RuntimeException if the cell is out of range
+     */
+    public function replaceEstateTile(
+        int $playerId,
+        int $col,
+        int $row,
+        string $tileId,
+        string $tileName = '',
+        int $facing = PlayerBoard::FACING_UP
+    ): array {
+        if (!PlayerBoard::validateCell($col, $row)) {
+            throw new \RuntimeException(sprintf('Estate cell out of range: (%d, %d)', $col, $row));
+        }
+        // Remove any existing tile in the cell first, then place the new one.
+        static::DbQuery(
+            "DELETE FROM `estate_tile` " .
+            "WHERE `player_id` = " . (int) $playerId .
+            " AND `grid_x` = " . (int) $col .
+            " AND `grid_y` = " . (int) $row
+        );
+        return $this->placeEstateTile($playerId, $col, $row, $tileId, $tileName, $facing);
+    }
+
+    /**
+     * The 3x3 Estate grid for a player: the 9 cells (PlayerBoard::gridCells
+     * order, row-major), each carrying its indices and resource labels plus the
+     * tile occupying it (null for an empty cell).
+     *
+     * @param int $playerId
+     * @return array<int, array{
+     *     col: int, row: int, colLabel: string, rowLabel: string, label: string,
+     *     tile_id_str: string|null, tile_name: string|null,
+     *     facing: int, occupied: bool}>
+     */
+    public function getEstateGrid(int $playerId): array
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT `grid_x`, `grid_y`, `tile_id_str`, `tile_name`, `facing` " .
+            "FROM `estate_tile` WHERE `player_id` = " . (int) $playerId .
+            " ORDER BY `grid_y`, `grid_x`"
+        );
+
+        // Index the occupied cells by key for O(1) lookup against the grid.
+        $byKey = [];
+        foreach ($rows as $row) {
+            $key = PlayerBoard::cellKey((int) $row['grid_x'], (int) $row['grid_y']);
+            $byKey[$key] = [
+                'tile_id_str' => (string) $row['tile_id_str'],
+                'tile_name'   => (string) ($row['tile_name'] ?? ''),
+                'facing'      => (int) ($row['facing'] ?? PlayerBoard::FACING_UP),
+            ];
+        }
+
+        $grid = [];
+        foreach (PlayerBoard::gridCells() as $cell) {
+            $key = PlayerBoard::cellKey($cell['col'], $cell['row']);
+            $tile = $byKey[$key] ?? null;
+            $grid[] = [
+                'col'         => $cell['col'],
+                'row'         => $cell['row'],
+                'colLabel'    => $cell['colLabel'],
+                'rowLabel'    => $cell['rowLabel'],
+                'label'       => $cell['label'],
+                'tile_id_str' => $tile['tile_id_str'] ?? null,
+                'tile_name'   => $tile['tile_name'] ?? null,
+                'facing'      => $tile['facing'] ?? PlayerBoard::FACING_UP,
+                'occupied'    => $tile !== null,
+            ];
+        }
+        return $grid;
+    }
+
+    /**
+     * Every player's 3x3 Estate grid, keyed by player id (for getAllDatas). A
+     * player with no tiles still gets a full 9-cell grid (every cell empty), so
+     * the front end always renders a complete board.
+     *
+     * @return array<int, array> player_id => grid (getEstateGrid shape)
+     */
+    public function getEstateGridState(): array
+    {
+        // One query for all tiles, grouped by player, then expanded into a full
+        // 9-cell grid per player (empty cells included).
+        $rows = $this->getCollectionFromDb(
+            "SELECT `player_id`, `grid_x`, `grid_y`, `tile_id_str`, `tile_name`, `facing` " .
+            "FROM `estate_tile` ORDER BY `player_id`, `grid_y`, `grid_x`"
+        );
+        $byPlayer = [];
+        if (is_array($rows)) {
+            foreach ($rows as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $pid = (int) $row['player_id'];
+                $key = PlayerBoard::cellKey((int) $row['grid_x'], (int) $row['grid_y']);
+                $byPlayer[$pid][$key] = [
+                    'tile_id_str' => (string) $row['tile_id_str'],
+                    'tile_name'   => (string) ($row['tile_name'] ?? ''),
+                    'facing'      => (int) ($row['facing'] ?? PlayerBoard::FACING_UP),
+                ];
+            }
+        }
+
+        $cells = PlayerBoard::gridCells();
+        $state = [];
+        foreach ($this->playerIds() as $pid) {
+            $tiles = $byPlayer[$pid] ?? [];
+            $grid = [];
+            foreach ($cells as $cell) {
+                $key = PlayerBoard::cellKey($cell['col'], $cell['row']);
+                $tile = $tiles[$key] ?? null;
+                $grid[] = [
+                    'col'         => $cell['col'],
+                    'row'         => $cell['row'],
+                    'colLabel'    => $cell['colLabel'],
+                    'rowLabel'    => $cell['rowLabel'],
+                    'label'       => $cell['label'],
+                    'tile_id_str' => $tile['tile_id_str'] ?? null,
+                    'tile_name'   => $tile['tile_name'] ?? null,
+                    'facing'      => $tile['facing'] ?? PlayerBoard::FACING_UP,
+                    'occupied'    => $tile !== null,
+                ];
+            }
+            $state[$pid] = $grid;
+        }
+        return $state;
+    }
+
     /*
      * Gather all information about current game situation (visible by the current player).
      *
@@ -852,8 +1301,13 @@ class Game extends \Bga\GameFramework\Table
         // Get the Emperor currently placed on the Forum this round, if any.
         $result["emperorPlacement"] = $this->getEmperorPlacement();
 
-        // TODO: Followers, ships, hippodrome tokens, mosaic and estate tiles
-        // (plus the per-turn action state) are not modelled yet.
+        // The 3x3 Estate tile grid (the Production Area) on each player's board,
+        // keyed by player id (every player gets a full 9-cell grid, even when
+        // empty). The row/column resource labels come from PlayerBoard.
+        $result["estateGrids"] = $this->getEstateGridState();
+
+        // TODO: Followers, ships, hippodrome tokens and the Mosaic board (plus
+        // the per-turn action state) are not modelled yet.
 
         return $result;
     }
