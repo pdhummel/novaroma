@@ -414,7 +414,9 @@
  *                at the level = its count on the 1x6 goods tracker (the token's
  *                position is the value, so there is no count badge);
  *   - influence: the player's coloured token (influence-tokens.png, a 2x2
- *                sprite) on the square matching the current level (1-8);
+ *                sprite) on the square matching the current level — always
+ *                shown; at level 0 it sits on the printed influence indicator
+ *                (the red shield to the left of square 1);
  *   - artisans:  a single artisan.png over the "≤3" pool when the count > 0
  *                (the count is the hover text).
  *
@@ -449,10 +451,12 @@
 .nr-good[data-good="wine"]  { background-image: url('img/wine.png'); }
 .nr-good[data-good="horse"] { background-image: url('img/horse.png'); }
 
-/* --- Influence: the player's coloured token on the level square (1-8) ---
+/* --- Influence: the player's coloured token, always shown ---
  * influence-tokens.png is a 2x2 sprite (purple / blue / yellow / pink,
  * left-to-right, top-to-bottom); the JS picks the cell (background-position)
- * from the player colour and the square (left/top) from the influence level. */
+ * from the player colour. The square (left/top) comes from influenceSlotX:
+ * levels 1-8 sit on the matching square, and level 0 sits on the printed
+ * influence indicator (the red shield to the left of square 1). */
 .nr-influence {
     position: absolute;
     width: 4.2%;

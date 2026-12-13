@@ -53,14 +53,14 @@
 <script>
 // ---- The four players, in the same colours as gameinfos.player_colors. ----
 // Each carries a full resource set (varied on purpose) so the goods / influence
-// / artisan overlays can be checked: influence 0 (no token), 1, 2, 5, 8;
-// artisans 0 (no figure), 1, 2, 3; goods 0-5 (the token sits at the level =
-// the count on the 1x6 tracker; 0 is the bottom row, 5 the top).
+// / artisan overlays can be checked: influence 0 (token on the printed indicator
+// shield), 1, 5, 8; artisans 0 (no figure), 1, 2, 3; goods 0-5 (the token sits at
+// the level = the count on the 1x6 tracker; 0 is the bottom row, 5 the top).
 const PLAYERS = [
     { id: 1, name: 'Player 1', color: '800080', energy: 2, // purple
       wheat: 3, wood: 1, stone: 5, wine: 0, horse: 2, coins: 4, influence: 5, artisans: 2 },
     { id: 2, name: 'Player 2', color: 'ffff00', energy: 2, // yellow
-      wheat: 0, wood: 2, stone: 1, wine: 3, horse: 0, coins: 7, influence: 2, artisans: 0 },
+      wheat: 0, wood: 2, stone: 1, wine: 3, horse: 0, coins: 7, influence: 0, artisans: 0 },
     { id: 3, name: 'Player 3', color: 'add8e6', energy: 2, // light blue
       wheat: 4, wood: 4, stone: 0, wine: 1, horse: 5, coins: 2, influence: 8, artisans: 3 },
     { id: 4, name: 'Player 4', color: 'ffc0cb', energy: 2, // pink
@@ -106,8 +106,12 @@ function influenceSpriteCell(color) {
     const key = String(color == null ? '' : color).replace('#', '').toLowerCase();
     return INFLUENCE_SPRITE_CELLS[key] || INFLUENCE_SPRITE_CELLS['800080'];
 }
-const INFLUENCE_TRACK_X0 = 38.0, INFLUENCE_TRACK_STEP = 5.57, INFLUENCE_TRACK_Y = 87;
+const INFLUENCE_TRACK_X0 = 32.2, INFLUENCE_TRACK_STEP = 5.54, INFLUENCE_TRACK_Y = 88;
+const INFLUENCE_INDICATOR_X = 26.6;   // printed shield, one step left of square 1
 function influenceSlotX(level) {
+    if (level <= 0) {
+        return INFLUENCE_INDICATOR_X;
+    }
     return INFLUENCE_TRACK_X0 + (level - 1) * INFLUENCE_TRACK_STEP;
 }
 
@@ -127,16 +131,16 @@ function renderPlayerResources(art, player) {
         art.appendChild(el);
     });
     const influence = Number(player.influence ?? 0);
-    if (influence > 0) {
-        const cell = influenceSpriteCell(player.color);
-        const el = document.createElement('div');
-        el.className = 'nr-influence';
-        el.style.left = `${influenceSlotX(influence)}%`;
-        el.style.top = `${INFLUENCE_TRACK_Y}%`;
-        el.style.backgroundPosition = `${cell.x}% ${cell.y}%`;
-        el.title = `Influence: ${influence}`;
-        art.appendChild(el);
-    }
+    // Always shown: levels 1-8 on the matching square, level 0 on the printed
+    // influence indicator (the red shield to the left of square 1).
+    const cell = influenceSpriteCell(player.color);
+    const el = document.createElement('div');
+    el.className = 'nr-influence';
+    el.style.left = `${influenceSlotX(influence)}%`;
+    el.style.top = `${INFLUENCE_TRACK_Y}%`;
+    el.style.backgroundPosition = `${cell.x}% ${cell.y}%`;
+    el.title = `Influence: ${influence}`;
+    art.appendChild(el);
     const artisans = Number(player.artisans ?? 0);
     if (artisans > 0) {
         const el = document.createElement('div');

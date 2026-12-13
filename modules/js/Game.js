@@ -1048,24 +1048,45 @@ export class Game {
         return Game.INFLUENCE_SPRITE_CELLS[key] || Game.INFLUENCE_SPRITE_CELLS['800080'];
     }
 
-    /** X (%) of influence square 1 on the board (bottom-centre track). */
-    static INFLUENCE_TRACK_X0 = 38.0;
+    /**
+     * X (%) of influence square 1 on the board (bottom-centre track), measured
+     * on the board art. The eight squares 1-8 sit INFLUENCE_TRACK_STEP apart;
+     * square N is at INFLUENCE_TRACK_X0 + (N-1) * INFLUENCE_TRACK_STEP.
+     */
+    static INFLUENCE_TRACK_X0 = 32.2;
 
-    /** X (%) gap between two consecutive influence squares. */
-    static INFLUENCE_TRACK_STEP = 5.57;
-
-    /** Y (%) of the influence track (the squares share one row). */
-    static INFLUENCE_TRACK_Y = 87;
+    /** X (%) gap between two consecutive influence squares (measured on the art). */
+    static INFLUENCE_TRACK_STEP = 5.54;
 
     /**
-     * The X (%) of the influence token for a given influence level (1-8):
-     * level 1 sits on square 1, each further level one square to the right.
-     * (Level 0 shows no token — an empty track means 0 influence.)
+     * Y (%) of the influence track. The 1-8 squares and the level-0 influence
+     * indicator (the red shield) share one row; 88.0 is their common centre on
+     * the board art.
+     */
+    static INFLUENCE_TRACK_Y = 88.0;
+
+    /**
+     * X (%) of the printed influence indicator — the red shield / eagle to the
+     * left of square 1 — where the token sits when influence is 0. It is one
+     * track step left of square 1 (INFLUENCE_TRACK_X0 - INFLUENCE_TRACK_STEP),
+     * measured on the board art.
+     */
+    static INFLUENCE_INDICATOR_X = 26.6;
+
+    /**
+     * The X (%) of the influence token for a given influence level (0-8):
+     *   - level 1-8 sits on the square matching the level (square 1 at
+     *     INFLUENCE_TRACK_X0, each further level one square to the right);
+     *   - level 0 sits on the printed influence indicator (the red shield to the
+     *     left of square 1, INFLUENCE_INDICATOR_X).
      *
-     * @param {number} level the influence level (1-8)
+     * @param {number} level the influence level (0-8)
      * @returns {number} X position, % of board
      */
     static influenceSlotX(level) {
+        if (level <= 0) {
+            return Game.INFLUENCE_INDICATOR_X;
+        }
         return Game.INFLUENCE_TRACK_X0 + (level - 1) * Game.INFLUENCE_TRACK_STEP;
     }
 
@@ -1117,7 +1138,9 @@ export class Game {
      *     (column X from GOOD_COLUMN_X, row Y from goodTrackY) — the token's
      *     position on the track is the value, so there is no count badge.
      *   - Influence: the player's coloured token (influence-tokens.png, cell
-     *     chosen from the colour) on the square matching the level (1-8).
+     *     chosen from the colour) on the square matching the level — always
+     *     shown; at level 0 it sits on the printed influence indicator (the red
+     *     shield to the left of square 1).
      *   - Artisans: a single artisan.png over the "≤3" pool when the count > 0,
      *     with the count as hover text.
      *
@@ -1143,18 +1166,20 @@ export class Game {
             art.appendChild(el);
         });
 
-        // --- Influence: the player's coloured token on the level square. ---
+        // --- Influence: the player's coloured token, always shown. For levels
+        // 1-8 it sits on the square matching the level; at 0 it sits on the
+        // printed influence indicator (the red shield to the left of square 1).
+        // The token image is the player's cell of influence-tokens.png (chosen
+        // from the colour); the square X comes from influenceSlotX. ---
         const influence = Number(player.influence ?? 0);
-        if (influence > 0) {
-            const cell = Game.influenceSpriteCell(player.color);
-            const el = document.createElement('div');
-            el.className = 'nr-influence';
-            el.style.left = `${Game.influenceSlotX(influence)}%`;
-            el.style.top = `${Game.INFLUENCE_TRACK_Y}%`;
-            el.style.backgroundPosition = `${cell.x}% ${cell.y}%`;
-            el.title = `Influence: ${influence}`;
-            art.appendChild(el);
-        }
+        const cell = Game.influenceSpriteCell(player.color);
+        const el = document.createElement('div');
+        el.className = 'nr-influence';
+        el.style.left = `${Game.influenceSlotX(influence)}%`;
+        el.style.top = `${Game.INFLUENCE_TRACK_Y}%`;
+        el.style.backgroundPosition = `${cell.x}% ${cell.y}%`;
+        el.title = `Influence: ${influence}`;
+        art.appendChild(el);
 
         // --- Artisans: one figure over the "≤3" pool when the count > 0. ---
         const artisans = Number(player.artisans ?? 0);
