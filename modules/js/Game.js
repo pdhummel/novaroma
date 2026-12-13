@@ -965,8 +965,10 @@ export class Game {
      * The five tracked goods, in the player-board's left-to-right order
      * (rulebook / PlayerBoard::GOODS: wheat, wood, stone, wine, horse). Each
      * is a column on the `player` table (`player_<good>`) and a field on the
-     * gamedatas player. The token images (img/<good>.png) and the slot
-     * positions live in CSS (via [data-good]); this list only drives the render.
+     * gamedatas player, and one column of the goods tracker (a 5x6 grid: 5
+     * goods x 6 levels). The token image (img/<good>.png) is chosen in CSS via
+     * [data-good]; the column X (GOOD_COLUMN_X) and the level Y (goodTrackY,
+     * from the count) are set in JS. This list only drives the render order.
      *
      * @type {string[]}
      */
@@ -980,6 +982,42 @@ export class Game {
      */
     static goodLabel(good) {
         return good.charAt(0).toUpperCase() + good.slice(1);
+    }
+
+    /**
+     * The X position (%) of each good's column on the goods tracker, in
+     * left-to-right order. The tracker is a 5x6 grid (5 good columns x 6
+     * levels); these are the column centres, measured on the board art. The
+     * token's row (Y) is its count (see goodTrackY), so the CSS only picks the
+     * image (via [data-good]) and the JS sets the position.
+     *
+     * @type {Record<string, number>}
+     */
+    static GOOD_COLUMN_X = {
+        wheat: 5.0,
+        wood:  8.3,
+        stone: 12.6,
+        wine:  16.5,
+        horse: 20.2,
+    };
+
+    /** Y (%) of the bottom row (level 0) of the goods tracker. */
+    static GOOD_TRACK_Y_BOTTOM = 83.8;
+
+    /** Y (%) gap between two consecutive rows of the goods tracker. */
+    static GOOD_TRACK_STEP = 14.45;
+
+    /**
+     * The Y (%) of level `count` (0-5) on the goods tracker: level 0 is the
+     * bottom row and level 5 the top row, evenly spaced by GOOD_TRACK_STEP.
+     * This is the row the good's token sits at (the count is the level), so the
+     * token climbs the tracker as the good increases — no count badge needed.
+     *
+     * @param {number} count the good's count (0-5)
+     * @returns {number} Y position, % of board
+     */
+    static goodTrackY(count) {
+        return Game.GOOD_TRACK_Y_BOTTOM - count * Game.GOOD_TRACK_STEP;
     }
 
     /**
@@ -1074,8 +1112,10 @@ export class Game {
      * the "≤3" Artisan pool lower-left); this adds the player's live values on
      * top, so the rendered board can never diverge from the backend player data:
      *
-     *   - Goods: one token icon per good at its slot (img/<good>.png, slot
-     *     position in CSS via [data-good]), with a count badge (data-count).
+     *   - Goods: one token per good (img/<good>.png, image chosen in CSS via
+     *     [data-good]) placed at the level = its count on the goods tracker
+     *     (column X from GOOD_COLUMN_X, row Y from goodTrackY) — the token's
+     *     position on the track is the value, so there is no count badge.
      *   - Influence: the player's coloured token (influence-tokens.png, cell
      *     chosen from the colour) on the square matching the level (1-8).
      *   - Artisans: a single artisan.png over the "≤3" pool when the count > 0,
@@ -1087,13 +1127,18 @@ export class Game {
      * @returns {void}
      */
     renderPlayerResources(art, player) {
-        // --- Goods: one token icon per good, with a count badge. ---
+        // --- Goods: one token per good, at the level = its count. ---
+        // The goods tracker is a 1x6 vertical grid (level 0 at the bottom row,
+        // level 5 at the top). Each good is a column (its X, GOOD_COLUMN_X); the
+        // token's row (Y) is its count (goodTrackY). No count badge: the token's
+        // position on the track is the value.
         Game.GOODS.forEach((good) => {
             const count = Number(player[good] ?? 0);
             const el = document.createElement('div');
             el.className = 'nr-good';
             el.dataset.good = good;
-            el.dataset.count = String(count);
+            el.style.left = `${Game.GOOD_COLUMN_X[good]}%`;
+            el.style.top = `${Game.goodTrackY(count)}%`;
             el.title = `${Game.goodLabel(good)}: ${count}`;
             art.appendChild(el);
         });

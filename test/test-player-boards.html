@@ -54,7 +54,8 @@
 // ---- The four players, in the same colours as gameinfos.player_colors. ----
 // Each carries a full resource set (varied on purpose) so the goods / influence
 // / artisan overlays can be checked: influence 0 (no token), 1, 2, 5, 8;
-// artisans 0 (no figure), 1, 2, 3; goods 0-5 (0 dims the icon + "0" badge).
+// artisans 0 (no figure), 1, 2, 3; goods 0-5 (the token sits at the level =
+// the count on the 1x6 tracker; 0 is the bottom row, 5 the top).
 const PLAYERS = [
     { id: 1, name: 'Player 1', color: '800080', energy: 2, // purple
       wheat: 3, wood: 1, stone: 5, wine: 0, horse: 2, coins: 4, influence: 5, artisans: 2 },
@@ -78,10 +79,20 @@ function playerBoardName(color) {
     return PLAYER_BOARD_IMAGES[key] || Object.values(PLAYER_BOARD_IMAGES)[0];
 }
 
-// The five goods, left-to-right (the token images + slot positions are in CSS).
+// The five goods, left-to-right (the token images are in CSS via [data-good]).
 const GOODS = ['wheat', 'wood', 'stone', 'wine', 'horse'];
 function goodLabel(good) {
     return good.charAt(0).toUpperCase() + good.slice(1);
+}
+
+// Goods tracker: a 1x6 vertical grid (level 0 bottom, level 5 top). Each good is
+// a column (its X, GOOD_COLUMN_X); the token's row (Y) is its count (goodTrackY).
+// Mirror of Game.GOOD_COLUMN_X / GOOD_TRACK_Y_BOTTOM / GOOD_TRACK_STEP / goodTrackY.
+const GOOD_COLUMN_X = { wheat: 5.0, wood: 8.3, stone: 12.6, wine: 16.5, horse: 20.2 };
+const GOOD_TRACK_Y_BOTTOM = 83.8;   // level 0 (bottom row)
+const GOOD_TRACK_STEP = 14.45;      // gap between rows
+function goodTrackY(count) {
+    return GOOD_TRACK_Y_BOTTOM - count * GOOD_TRACK_STEP;
 }
 
 // influence-tokens.png is a 2x2 sprite: purple / blue / yellow / pink.
@@ -103,12 +114,15 @@ function influenceSlotX(level) {
 // Overlay the player's resources on the board art's printed slots
 // (mirror of Game.renderPlayerResources).
 function renderPlayerResources(art, player) {
+    // Goods: one token per good, at the level = its count (no count badge; the
+    // token's position on the 1x6 tracker is the value).
     GOODS.forEach((good) => {
         const count = Number(player[good] ?? 0);
         const el = document.createElement('div');
         el.className = 'nr-good';
         el.dataset.good = good;
-        el.dataset.count = String(count);
+        el.style.left = `${GOOD_COLUMN_X[good]}%`;
+        el.style.top = `${goodTrackY(count)}%`;
         el.title = `${goodLabel(good)}: ${count}`;
         art.appendChild(el);
     });
