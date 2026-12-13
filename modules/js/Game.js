@@ -21,9 +21,19 @@
 // /** @type {typeof globalThis.BgaCards} */
 // const BgaCards = await globalThis.importEsmLib('bga-cards', '1.x');
 
+/* resource tracker (player board), sent by getAllDatas: */
 /**
  * @typedef {Player & {
- *   energy: number
+ *   energy: number,
+ *   wheat: number,
+ *   wood: number,
+ *   stone: number,
+ *   wine: number,
+ *   horse: number,
+ *   coins: number,
+ *   influence: number,
+ *   artisans: number,
+ *   patricians: number
  * }} NovaRomaPlayer
  */
 /**
@@ -952,12 +962,83 @@ export class Game {
     }
 
     /**
+     * The five tracked goods, in the player-board's left-to-right order
+     * (rulebook / PlayerBoard::GOODS: wheat, wood, stone, wine, horse). Each
+     * is a column on the `player` table (`player_<good>`) and a field on the
+     * gamedatas player. The token images (img/<good>.png) and the slot
+     * positions live in CSS (via [data-good]); this list only drives the render.
+     *
+     * @type {string[]}
+     */
+    static GOODS = ['wheat', 'wood', 'stone', 'wine', 'horse'];
+
+    /**
+     * Capitalise a good key for hover text, e.g. "wheat" -> "Wheat".
+     *
+     * @param {string} good
+     * @returns {string}
+     */
+    static goodLabel(good) {
+        return good.charAt(0).toUpperCase() + good.slice(1);
+    }
+
+    /**
+     * Player colour -> cell of the influence-tokens.png 2x2 sprite, in
+     * left-to-right, top-to-bottom order (the sprite is purple / blue / yellow
+     * / pink). With CSS `background-size: 200% 200%`, the cell's {x, y} are the
+     * background-position percentages. The colour is normalised like
+     * playerBoardName; an unknown colour falls back to purple.
+     *
+     * @type {Record<string, {x: number, y: number}>}
+     */
+    static INFLUENCE_SPRITE_CELLS = {
+        '800080': { x: 0, y: 0 },   // purple (top-left)
+        'add8e6': { x: 50, y: 0 },  // blue   (top-right)
+        'ffff00': { x: 0, y: 50 },  // yellow (bottom-left)
+        'ffc0cb': { x: 50, y: 50 }, // pink   (bottom-right)
+    };
+
+    /**
+     * The sprite cell of the influence token for a player colour (see
+     * INFLUENCE_SPRITE_CELLS).
+     *
+     * @param {string} color the player's colour (6-digit hex, optional '#')
+     * @returns {{x: number, y: number}} background-position percentages
+     */
+    static influenceSpriteCell(color) {
+        const key = String(color == null ? '' : color).replace('#', '').toLowerCase();
+        return Game.INFLUENCE_SPRITE_CELLS[key] || Game.INFLUENCE_SPRITE_CELLS['800080'];
+    }
+
+    /** X (%) of influence square 1 on the board (bottom-centre track). */
+    static INFLUENCE_TRACK_X0 = 38.0;
+
+    /** X (%) gap between two consecutive influence squares. */
+    static INFLUENCE_TRACK_STEP = 5.57;
+
+    /** Y (%) of the influence track (the squares share one row). */
+    static INFLUENCE_TRACK_Y = 87;
+
+    /**
+     * The X (%) of the influence token for a given influence level (1-8):
+     * level 1 sits on square 1, each further level one square to the right.
+     * (Level 0 shows no token — an empty track means 0 influence.)
+     *
+     * @param {number} level the influence level (1-8)
+     * @returns {number} X position, % of board
+     */
+    static influenceSlotX(level) {
+        return Game.INFLUENCE_TRACK_X0 + (level - 1) * Game.INFLUENCE_TRACK_STEP;
+    }
+
+    /**
      * Build the DOM for one player's board: the player's name over the coloured
-     * player-board art. The colour -> image name is resolved here (the single
-     * source of truth for which art shows for which colour, mirroring ForumArea
-     * / PlayerBoard); the image file is set in CSS via the art's data-board
-     * attribute (so the URL resolves relative to the stylesheet, like every
-     * other background image in this game).
+     * player-board art, with the player's current resources (goods, influence,
+     * artisans) overlaid on the board's printed slots. The colour -> image name
+     * is resolved here (the single source of truth for which art shows for which
+     * colour, mirroring ForumArea / PlayerBoard); the image file is set in CSS
+     * via the art's data-board attribute (so the URL resolves relative to the
+     * stylesheet, like every other background image in this game).
      *
      * @param {NovaRomaPlayer} player
      * @returns {HTMLElement}
@@ -979,7 +1060,65 @@ export class Game {
         art.dataset.board = Game.playerBoardName(player.color);
         board.appendChild(art);
 
+        // Overlay the player's current resources on the board's printed slots
+        // (goods tracker, influence track, artisan pool).
+        this.renderPlayerResources(art, player);
+
         return board;
+    }
+
+    /**
+     * Overlay a player's current resources on the board art's printed slots.
+     * The art (img/<colour>-player-board.jpg) already prints the slot markers
+     * (five goods icons bottom-left, the 1-8 influence track bottom-centre, and
+     * the "≤3" Artisan pool lower-left); this adds the player's live values on
+     * top, so the rendered board can never diverge from the backend player data:
+     *
+     *   - Goods: one token icon per good at its slot (img/<good>.png, slot
+     *     position in CSS via [data-good]), with a count badge (data-count).
+     *   - Influence: the player's coloured token (influence-tokens.png, cell
+     *     chosen from the colour) on the square matching the level (1-8).
+     *   - Artisans: a single artisan.png over the "≤3" pool when the count > 0,
+     *     with the count as hover text.
+     *
+     * @param {HTMLElement} art the .nr-player-board-art element (positioned
+     *   relative, so the children's percentages are relative to the board image)
+     * @param {NovaRomaPlayer} player the player whose resources to render
+     * @returns {void}
+     */
+    renderPlayerResources(art, player) {
+        // --- Goods: one token icon per good, with a count badge. ---
+        Game.GOODS.forEach((good) => {
+            const count = Number(player[good] ?? 0);
+            const el = document.createElement('div');
+            el.className = 'nr-good';
+            el.dataset.good = good;
+            el.dataset.count = String(count);
+            el.title = `${Game.goodLabel(good)}: ${count}`;
+            art.appendChild(el);
+        });
+
+        // --- Influence: the player's coloured token on the level square. ---
+        const influence = Number(player.influence ?? 0);
+        if (influence > 0) {
+            const cell = Game.influenceSpriteCell(player.color);
+            const el = document.createElement('div');
+            el.className = 'nr-influence';
+            el.style.left = `${Game.influenceSlotX(influence)}%`;
+            el.style.top = `${Game.INFLUENCE_TRACK_Y}%`;
+            el.style.backgroundPosition = `${cell.x}% ${cell.y}%`;
+            el.title = `Influence: ${influence}`;
+            art.appendChild(el);
+        }
+
+        // --- Artisans: one figure over the "≤3" pool when the count > 0. ---
+        const artisans = Number(player.artisans ?? 0);
+        if (artisans > 0) {
+            const el = document.createElement('div');
+            el.className = 'nr-artisan';
+            el.title = `${artisans} ${artisans === 1 ? 'Artisan' : 'Artisans'}`;
+            art.appendChild(el);
+        }
     }
 
     ///////////////////////////////////////////////////

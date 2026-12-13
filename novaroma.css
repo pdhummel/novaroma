@@ -367,6 +367,12 @@
     background-position: center;
     border: 1px solid rgba(255, 255, 255, 0.2);
     border-radius: 6px;
+    /* Positioning context + query container for the resource overlays
+     * (goods / influence / artisans) appended inside it by Game.js: their
+     * percentages are relative to this box (the board image), and cqw sizes
+     * (the count badges) scale with it. */
+    position: relative;
+    container-type: inline-size;
 }
 
 /* The four player-board images, selected by the art's data-board attribute
@@ -395,6 +401,104 @@
     flex: 1 1 260px;
     min-width: 0;
     max-width: 300px;
+}
+
+/* ===== Player-board resource overlays (goods / influence / artisans) =====
+ *
+ * The player-board art (img/<colour>-player-board.jpg) already prints the
+ * section "slots": the five goods icons (bottom-left), the 1-8 influence track
+ * (bottom-centre) and the "≤3" Artisan pool (lower-left). Game.js
+ * (renderPlayerResources) overlays the player's CURRENT resources on those
+ * slots:
+ *   - goods:     one token icon per good (wheat / wood / stone / wine /
+ *                horse.png) at its slot, with a count badge (::after, from
+ *                data-count);
+ *   - influence: the player's coloured token (influence-tokens.png, a 2x2
+ *                sprite) on the square matching the current level (1-8);
+ *   - artisans:  a single artisan.png over the "≤3" pool when the count > 0
+ *                (the count is the hover text).
+ *
+ * The slot positions are fixed here — the slots are identical on every
+ * colour's board (the four boards are only recolourings of one art) — so the
+ * JS fills only the counts, the influence sprite cell and the influence level
+ * position. Every overlay is a child of .nr-player-board-art (position:
+ * relative), so the percentages are relative to the board image itself.
+ */
+
+/* --- Goods: one token icon per good, at its printed slot (data-good) ---
+ * The count badge (::after) shows the current amount (data-count); a 0 count
+ * dims the icon so an empty slot reads as "none". */
+.nr-good {
+    position: absolute;
+    width: 3.6%;
+    height: 5.6%;
+    transform: translate(-50%, -50%);
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    pointer-events: auto;
+    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55));
+}
+.nr-good[data-good="wheat"] { background-image: url('img/wheat.png');  left: 4.8%;  top: 92.5%; }
+.nr-good[data-good="wood"]  { background-image: url('img/wood.png');   left: 9.3%;  top: 92.5%; }
+.nr-good[data-good="stone"] { background-image: url('img/stone.png');  left: 14.0%; top: 92.5%; }
+.nr-good[data-good="wine"]  { background-image: url('img/wine.png');   left: 18.8%; top: 92.5%; }
+.nr-good[data-good="horse"] { background-image: url('img/horse.png');  left: 23.2%; top: 92.5%; }
+
+/* Count badge: a small dark circle at the icon's top-right. Sized in cqw (the
+ * art is the query container) so it scales with the board. */
+.nr-good::after {
+    content: attr(data-count);
+    position: absolute;
+    right: -30%;
+    top: -28%;
+    width: 2.6cqw;
+    height: 2.6cqw;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font: 700 1.7cqw/1 system-ui, sans-serif;
+    color: #fff;
+    background-color: rgba(15, 15, 15, 0.88);
+    border: 0.12cqw solid rgba(255, 255, 255, 0.75);
+    border-radius: 50%;
+    pointer-events: none;
+}
+.nr-good[data-count="0"] { opacity: 0.45; }
+
+/* --- Influence: the player's coloured token on the level square (1-8) ---
+ * influence-tokens.png is a 2x2 sprite (purple / blue / yellow / pink,
+ * left-to-right, top-to-bottom); the JS picks the cell (background-position)
+ * from the player colour and the square (left/top) from the influence level. */
+.nr-influence {
+    position: absolute;
+    width: 4.2%;
+    height: 5.0%;
+    transform: translate(-50%, -50%);
+    background-image: url('img/influence-tokens.png');
+    background-size: 200% 200%;   /* 2 columns x 2 rows */
+    background-position: center;
+    background-repeat: no-repeat;
+    pointer-events: auto;
+    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55));
+}
+
+/* --- Artisan pool: a single figure over the "≤3" slot (lower-left), shown
+ * only when the count > 0 (Game.js). The count is the hover text. --- */
+.nr-artisan {
+    position: absolute;
+    left: 30%;
+    top: 70%;
+    width: 9%;
+    height: 12%;
+    transform: translate(-50%, -50%);
+    background-image: url('img/artisan.png');
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    pointer-events: auto;
+    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55));
 }
 
 

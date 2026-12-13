@@ -52,11 +52,18 @@
 
 <script>
 // ---- The four players, in the same colours as gameinfos.player_colors. ----
+// Each carries a full resource set (varied on purpose) so the goods / influence
+// / artisan overlays can be checked: influence 0 (no token), 1, 2, 5, 8;
+// artisans 0 (no figure), 1, 2, 3; goods 0-5 (0 dims the icon + "0" badge).
 const PLAYERS = [
-    { id: 1, name: 'Player 1', color: '800080', energy: 2 }, // purple
-    { id: 2, name: 'Player 2', color: 'ffff00', energy: 2 }, // yellow
-    { id: 3, name: 'Player 3', color: 'add8e6', energy: 2 }, // light blue
-    { id: 4, name: 'Player 4', color: 'ffc0cb', energy: 2 }, // pink
+    { id: 1, name: 'Player 1', color: '800080', energy: 2, // purple
+      wheat: 3, wood: 1, stone: 5, wine: 0, horse: 2, coins: 4, influence: 5, artisans: 2 },
+    { id: 2, name: 'Player 2', color: 'ffff00', energy: 2, // yellow
+      wheat: 0, wood: 2, stone: 1, wine: 3, horse: 0, coins: 7, influence: 2, artisans: 0 },
+    { id: 3, name: 'Player 3', color: 'add8e6', energy: 2, // light blue
+      wheat: 4, wood: 4, stone: 0, wine: 1, horse: 5, coins: 2, influence: 8, artisans: 3 },
+    { id: 4, name: 'Player 4', color: 'ffc0cb', energy: 2, // pink
+      wheat: 1, wood: 0, stone: 2, wine: 2, horse: 3, coins: 5, influence: 1, artisans: 1 },
 ];
 
 // ---- Faithful copies of the Game.js helpers (image path adjusted for test/). ----
@@ -70,6 +77,61 @@ function playerBoardName(color) {
     const key = String(color == null ? '' : color).replace('#', '').toLowerCase();
     return PLAYER_BOARD_IMAGES[key] || Object.values(PLAYER_BOARD_IMAGES)[0];
 }
+
+// The five goods, left-to-right (the token images + slot positions are in CSS).
+const GOODS = ['wheat', 'wood', 'stone', 'wine', 'horse'];
+function goodLabel(good) {
+    return good.charAt(0).toUpperCase() + good.slice(1);
+}
+
+// influence-tokens.png is a 2x2 sprite: purple / blue / yellow / pink.
+const INFLUENCE_SPRITE_CELLS = {
+    '800080': { x: 0, y: 0 },   // purple (top-left)
+    'add8e6': { x: 50, y: 0 },  // blue   (top-right)
+    'ffff00': { x: 0, y: 50 },  // yellow (bottom-left)
+    'ffc0cb': { x: 50, y: 50 }, // pink   (bottom-right)
+};
+function influenceSpriteCell(color) {
+    const key = String(color == null ? '' : color).replace('#', '').toLowerCase();
+    return INFLUENCE_SPRITE_CELLS[key] || INFLUENCE_SPRITE_CELLS['800080'];
+}
+const INFLUENCE_TRACK_X0 = 38.0, INFLUENCE_TRACK_STEP = 5.57, INFLUENCE_TRACK_Y = 87;
+function influenceSlotX(level) {
+    return INFLUENCE_TRACK_X0 + (level - 1) * INFLUENCE_TRACK_STEP;
+}
+
+// Overlay the player's resources on the board art's printed slots
+// (mirror of Game.renderPlayerResources).
+function renderPlayerResources(art, player) {
+    GOODS.forEach((good) => {
+        const count = Number(player[good] ?? 0);
+        const el = document.createElement('div');
+        el.className = 'nr-good';
+        el.dataset.good = good;
+        el.dataset.count = String(count);
+        el.title = `${goodLabel(good)}: ${count}`;
+        art.appendChild(el);
+    });
+    const influence = Number(player.influence ?? 0);
+    if (influence > 0) {
+        const cell = influenceSpriteCell(player.color);
+        const el = document.createElement('div');
+        el.className = 'nr-influence';
+        el.style.left = `${influenceSlotX(influence)}%`;
+        el.style.top = `${INFLUENCE_TRACK_Y}%`;
+        el.style.backgroundPosition = `${cell.x}% ${cell.y}%`;
+        el.title = `Influence: ${influence}`;
+        art.appendChild(el);
+    }
+    const artisans = Number(player.artisans ?? 0);
+    if (artisans > 0) {
+        const el = document.createElement('div');
+        el.className = 'nr-artisan';
+        el.title = `${artisans} ${artisans === 1 ? 'Artisan' : 'Artisans'}`;
+        art.appendChild(el);
+    }
+}
+
 function createPlayerBoard(player) {
     const playerId = Number(player.id);
     const board = document.createElement('div');
@@ -87,6 +149,9 @@ function createPlayerBoard(player) {
     // the URL resolves relative to the stylesheet — same as the real game.
     art.dataset.board = playerBoardName(player.color);
     board.appendChild(art);
+
+    // Overlay the current resources on the board's printed slots.
+    renderPlayerResources(art, player);
     return board;
 }
 
