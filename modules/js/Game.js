@@ -1093,7 +1093,7 @@ export class Game {
     /**
      * Build the DOM for one player's board: the player's name over the coloured
      * player-board art, with the player's current resources (goods, influence,
-     * artisans) overlaid on the board's printed slots. The colour -> image name
+     * artisans, coins) overlaid on the board's printed slots. The colour -> image name
      * is resolved here (the single source of truth for which art shows for which
      * colour, mirroring ForumArea / PlayerBoard); the image file is set in CSS
      * via the art's data-board attribute (so the URL resolves relative to the

@@ -418,7 +418,11 @@
  *                shown; at level 0 it sits on the printed influence indicator
  *                (the red shield to the left of square 1);
  *   - artisans:  a single artisan.png above the printed artisan (lower-left),
- *                shown only when the count > 0 (the count is the hover text).
+ *                shown only when the count > 0 (the count is the hover text);
+ *   - coins:     a single silver coin (silver-coin-head.png, the obverse, a
+ *                generic "coins" icon) above the printed artisan pool, shown
+ *                only when the player has money; the total count is the number
+ *                badge inside the coin (and the hover text).
  *
  * The goods tracker is a 1x6 vertical grid: the bottom row is level 0 and the
  * top row level 5, evenly spaced. Each good is one column of it (its X, fixed
@@ -476,7 +480,7 @@
 .nr-artisan {
     position: absolute;
     left: 30%;
-    top: 55%;
+    top: 49.6%;   /* ~20px up from 55% so it clears the printed artisan figure */
     width: 13.5%;
     height: 18%;
     transform: translate(-50%, -50%);
@@ -524,7 +528,7 @@
 .nr-coin {
     position: absolute;
     left: 30%;
-    top: 38%;
+    top: 32.6%;   /* ~20px up from 38%, in step with the artisan above */
     width: 12%;
     height: 12%;
     transform: translate(-50%, -50%);
