@@ -29,6 +29,7 @@ namespace {
     use Bga\Games\NovaRoma\Game;
 
     require __DIR__ . '/../modules/php/ForumArea.php';
+    require __DIR__ . '/../modules/php/PlayerBoard.php';
     require __DIR__ . '/../modules/php/Game.php';
 
     $failures = [];
@@ -48,6 +49,8 @@ namespace {
     $game = $ref->newInstanceWithoutConstructor();
     $startingCoins = $ref->getMethod('startingCoins');
     $startingCoins->setAccessible(true);
+    $startingResources = $ref->getMethod('startingResources');
+    $startingResources->setAccessible(true);
     $coerce = $ref->getMethod('coercePlayerResources');
     $coerce->setAccessible(true);
 
@@ -160,6 +163,46 @@ namespace {
     assert_true(
         $players[0]['wheat'] === 2 && $players[0]['coins'] === 4 && $players[0]['wine'] === 0,
         'coercion works on a list-keyed array',
+        $failures, $checks
+    );
+
+    // -----------------------------------------------------------------------
+    // 3. startingResources: the fixed bundle every player gets at game start.
+    // -----------------------------------------------------------------------
+    echo "\n[3] startingResources\n";
+
+    $resources = $startingResources->invoke($game);
+
+    // Exactly the 5 goods + influence + artisans, nothing else (the coins are
+    // per-position and handled separately by startingCoins).
+    $expectedSuffixes = ['wheat', 'wood', 'stone', 'wine', 'horse', 'influence', 'artisans'];
+    assert_true(
+        array_keys($resources) === $expectedSuffixes,
+        'starts with 5 goods + influence + artisans (no extras)',
+        $failures, $checks
+    );
+
+    // Every starting resource is 1 (rulebook setup).
+    $allOnes = true;
+    foreach ($resources as $value) {
+        if ($value !== 1) {
+            $allOnes = false;
+        }
+    }
+    assert_true($allOnes, 'every starting resource is 1', $failures, $checks);
+
+    // The good suffixes are exactly PlayerBoard::GOODS, in order, and the two
+    // special resources are appended after them (so the INSERT column order is
+    // stable and matches the values).
+    $goodsSuffixes = array_slice(array_keys($resources), 0, count(\Bga\Games\NovaRoma\PlayerBoard::GOODS));
+    assert_true(
+        $goodsSuffixes === \Bga\Games\NovaRoma\PlayerBoard::GOODS,
+        'good suffixes match PlayerBoard::GOODS in order',
+        $failures, $checks
+    );
+    assert_true(
+        array_keys($resources)[5] === 'influence' && array_keys($resources)[6] === 'artisans',
+        'influence and artisans follow the goods',
         $failures, $checks
     );
 

@@ -83,6 +83,13 @@ class Game extends \Bga\GameFramework\Table
     private const STARTING_COINS = [3, 4, 5, 6];
 
     /**
+     * Starting count for each resource good, influence and artisan every player
+     * receives at game start (rulebook setup): 1 of each (see
+     * startingResources). The coin bundle is per-position (see startingCoins).
+     */
+    private const STARTING_RESOURCE = 1;
+
+    /**
      * Setup the Forum board at game start.
      *
      * The 8 action tiles are placed in a random order across the 8 Forum slots
@@ -505,6 +512,28 @@ class Game extends \Bga\GameFramework\Table
             $coins[$pid] = self::STARTING_COINS[$i];
         }
         return $coins;
+    }
+
+    /**
+     * The fixed starting-resource bundle every player receives at game start
+     * (rulebook setup): 1 of each good, 1 influence and 1 artisan. Unlike the
+     * coins, this bundle is identical for every player, so the map is keyed by
+     * player-column suffix (the column is `player_` . $suffix) rather than by
+     * player id; the coin bundle is per-position and handled separately (see
+     * startingCoins).
+     *
+     * @return array<string,int> map of column suffix (e.g. "wheat", "influence",
+     *   "artisans") => starting count
+     */
+    private function startingResources(): array
+    {
+        $resources = [];
+        foreach (PlayerBoard::GOODS as $good) {
+            $resources[$good] = self::STARTING_RESOURCE;
+        }
+        $resources['influence'] = self::STARTING_RESOURCE;
+        $resources['artisans']  = self::STARTING_RESOURCE;
+        return $resources;
     }
 
     /**
@@ -1337,22 +1366,38 @@ class Game extends \Bga\GameFramework\Table
         $gameinfos = $this->getGameinfos();
         $default_colors = $gameinfos['player_colors'];
 
+        // Every player also starts with the fixed resource bundle (rulebook
+        // setup): 1 of each good, 1 influence and 1 artisan (see
+        // startingResources). The coin count is per-position (see
+        // startingCoins), so it is the only value that differs between players.
+        $startingResources = $this->startingResources();
+        $resourceColumns = array_map(
+            static fn (string $suffix): string => '`player_' . $suffix . '`',
+            array_keys($startingResources)
+        );
+        $resourceValues = array_values($startingResources);
+        $valueFormat = "(%s, '%s', '%s', %s" . str_repeat(', %s', count($resourceValues)) . ')';
+
         foreach ($players as $player_id => $player) {
             // Now you can access both $player_id and $player array
-            $query_values[] = vsprintf("(%s, '%s', '%s', %s)", [
-                $player_id,
-                array_shift($default_colors),
-                addslashes($player["player_name"]),
-                (int) $startingCoins[$player_id],
-            ]);
+            $query_values[] = vsprintf(
+                $valueFormat,
+                array_merge([
+                    $player_id,
+                    array_shift($default_colors),
+                    addslashes($player["player_name"]),
+                    (int) $startingCoins[$player_id],
+                ], $resourceValues)
+            );
         }
 
         // Create players based on generic information, including the starting
-        // coins. The other resources (goods, influence, artisans, patricians)
-        // take their column defaults from dbmodel.sql (0, except patricians=3).
+        // coins and the fixed starting-resource bundle (goods, influence,
+        // artisans). The patricians column keeps its dbmodel default (3).
         static::DbQuery(
             sprintf(
-                "INSERT INTO `player` (`player_id`, `player_color`, `player_name`, `player_coins`) VALUES %s",
+                "INSERT INTO `player` (`player_id`, `player_color`, `player_name`, `player_coins`, %s) VALUES %s",
+                implode(', ', $resourceColumns),
                 implode(",", $query_values)
             )
         );
