@@ -97,6 +97,13 @@ class Game extends \Bga\GameFramework\Table
     private const STARTING_ACHIEVEMENTS = 4;
 
     /**
+     * The number of colored building blocks each player starts the game with
+     * (rulebook setup: 20). They are spent on the Nova Roma Map via the Build
+     * action (placing blocks in a zone). Set per player in startingResources().
+     */
+    private const STARTING_BUILDING_BLOCKS = 20;
+
+    /**
      * Setup the Forum board at game start.
      *
      * The 8 action tiles are placed in a random order across the 8 Forum slots
@@ -544,6 +551,10 @@ class Game extends \Bga\GameFramework\Table
         // Achievement tokens: a fixed starting bundle (4, see
         // STARTING_ACHIEVEMENTS), like the goods/influence/artisans above.
         $resources['achievements'] = self::STARTING_ACHIEVEMENTS;
+        // Building blocks: a fixed starting bundle (20, see
+        // STARTING_BUILDING_BLOCKS), like the achievements above; spent on the
+        // map via the Build action.
+        $resources['buildingblocks'] = self::STARTING_BUILDING_BLOCKS;
         return $resources;
     }
 
@@ -559,7 +570,7 @@ class Game extends \Bga\GameFramework\Table
      */
     private function coercePlayerResources(array &$players): void
     {
-        $resources = ['wheat', 'wine', 'stone', 'wood', 'horse', 'coins', 'influence', 'artisans', 'achievements', 'patricians'];
+        $resources = ['wheat', 'wine', 'stone', 'wood', 'horse', 'coins', 'influence', 'artisans', 'achievements', 'patricians', 'buildingblocks'];
         foreach ($players as $id => $player) {
             foreach ($resources as $r) {
                 $players[$id][$r] = (int) ($player[$r] ?? 0);
@@ -1078,6 +1089,50 @@ class Game extends \Bga\GameFramework\Table
         return $this->setAchievements($playerId, $this->getAchievements($playerId) + $delta);
     }
 
+    /**
+     * Read a player's remaining colored building blocks (uncapped; 20 at setup,
+     * spent on the map via the Build action).
+     *
+     * @param int $playerId
+     * @return int
+     */
+    public function getBuildingBlocks(int $playerId): int
+    {
+        return (int) $this->getPlayerResource($playerId, 'buildingblocks');
+    }
+
+    /**
+     * Set a player's remaining colored building blocks. Like coins and
+     * achievements the count is not capped, but a negative value is floored at
+     * 0 (you cannot hold fewer than zero blocks).
+     *
+     * @param int $playerId
+     * @param int $value the requested count (may be negative; it is floored at 0)
+     * @return int the count actually stored
+     */
+    public function setBuildingBlocks(int $playerId, int $value): int
+    {
+        $count = max(0, $value);
+        static::DbQuery(
+            "UPDATE `player` SET `player_buildingblocks` = " . (int) $count .
+            " WHERE `player_id` = " . (int) $playerId
+        );
+        return $count;
+    }
+
+    /**
+     * Change a player's remaining colored building blocks by $delta (positive to
+     * gain, negative to spend on the map), floored at 0.
+     *
+     * @param int $playerId
+     * @param int $delta the change (e.g. +1 to gain, -1 to place a block)
+     * @return int the count actually stored
+     */
+    public function addBuildingBlocks(int $playerId, int $delta): int
+    {
+        return $this->setBuildingBlocks($playerId, $this->getBuildingBlocks($playerId) + $delta);
+    }
+
     // -------------------------------------------------------------------------
     // Player board: the 3x3 Estate tile grid (the Production Area).
     //
@@ -1363,15 +1418,16 @@ class Game extends \Bga\GameFramework\Table
         $result['me'] = (int) $currentPlayerId;
 
         // Get information about players, including each player's resources
-        // (goods, coins, influence, artisans, achievements, patricians) added in
-        // dbmodel.sql.
+        // (goods, coins, influence, artisans, achievements, patricians,
+        // building blocks) added in dbmodel.sql.
         $result["players"] = $this->getCollectionFromDb(
             "SELECT `player_id` AS `id`, `player_name` AS `name`, `player_color` AS `color`, `player_score` AS `score`, " .
             "`player_wheat` AS `wheat`, `player_wine` AS `wine`, " .
             "`player_stone` AS `stone`, `player_wood` AS `wood`, " .
             "`player_horse` AS `horse`, `player_coins` AS `coins`, " .
             "`player_influence` AS `influence`, `player_artisans` AS `artisans`, " .
-            "`player_achievements` AS `achievements`, `player_patricians` AS `patricians` FROM `player`"
+            "`player_achievements` AS `achievements`, `player_patricians` AS `patricians`, " .
+            "`player_buildingblocks` AS `buildingblocks` FROM `player`"
         );
         $this->coercePlayerResources($result["players"]);
         $this->playerEnergy->fillResult($result);

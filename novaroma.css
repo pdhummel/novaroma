@@ -404,7 +404,7 @@
 }
 
 /* ===== Player-board resource overlays (goods / influence / artisans /
- * coins / achievements) =====
+ * coins / achievements / building blocks) =====
  *
  * The player-board art (img/<colour>-player-board.jpg) already prints the
  * section "slots": the goods tracker (bottom-left), the 1-8 influence track
@@ -429,7 +429,14 @@
  *                shown only when the player holds any; the total count is the
  *                number badge inside the token (and the hover text). The token
  *                image is colour-specific, chosen here via [data-board] (like the
- *                board art).
+ *                board art); moved slightly left (41%) so the building blocks fit
+ *                to its right;
+ *   - building blocks: a single coloured cube (a plain square filled with the
+ *                player's own colour, set inline) to the right of the
+ *                achievement token, shown only when the player holds any; the
+ *                remaining count is the number badge inside the cube (and the
+ *                hover text). The colour is the player's own (player.color), so
+ *                there is no colour-specific image — only the box style is here.
  *
  * The goods tracker is a 1x6 vertical grid: the bottom row is level 0 and the
  * top row level 5, evenly spaced. Each good is one column of it (its X, fixed
@@ -570,17 +577,18 @@
     pointer-events: none;
 }
 
-/* --- Achievements: a single token next to the coins (to the right, same row),
- * shown only when the player holds any (Game.js renderPlayerResources) — no
- * token / placeholder at 0. The token is colour-specific
- * (img/<colour>-achievement-token.png), chosen in CSS via [data-board] exactly
- * like the board art; the count is the number badge drawn inside the token (and
- * the hover text). The token shares the coin's row (top 32.6%) but sits to its
- * right (44%): the coin is 12% wide centred at 30% (spans 24-36%), so 44% clears
- * it with a small gap. --- */
+/* --- Achievements: a single token between the coins and the building blocks
+ * (to the right of the coins, same row), shown only when the player holds any
+ * (Game.js renderPlayerResources) — no token / placeholder at 0. The token is
+ * colour-specific (img/<colour>-achievement-token.png), chosen in CSS via
+ * [data-board] exactly like the board art; the count is the number badge drawn
+ * inside the token (and the hover text). The token shares the coin's row (top
+ * 32.6%) and sits to its right: it was moved slightly left (from 44% to 41%) so
+ * the building-block cube (to its right, ~51%) fits between it and the Estate
+ * grid (which begins at ~56%). --- */
 .nr-achievement {
     position: absolute;
-    left: 44%;
+    left: 41%;
     top: 32.6%;   /* same row as the coin, to its right */
     width: 12%;
     height: 12%;
@@ -615,6 +623,52 @@
     box-shadow: 0 0 0 0.4px rgba(255, 255, 255, 0.85), 0 0.4px 0.9px rgba(0, 0, 0, 0.6);
     color: #fff;
     font: 700 12px/1 system-ui, sans-serif;
+    text-shadow: 0 0.24px 0.36px rgba(0, 0, 0, 0.7);
+    pointer-events: none;
+}
+
+/* --- Building blocks: a single colored cube (a plain square filled with the
+ * player's own colour, set INLINE from player.color — there is no colour-
+ * specific image to resolve) to the right of the achievement token, shown only
+ * when the player holds any (Game.js renderPlayerResources) — no cube /
+ * placeholder at 0. The remaining count is the number badge drawn inside the
+ * cube (and the hover text). The cube shares the achievement's row (top 32.6%)
+ * but sits to its right (51%): the achievement (41%) was moved left so the cube
+ * fits between it and the Estate grid (which begins at ~56%). --- */
+.nr-buildingblock {
+    position: absolute;
+    left: 51%;
+    top: 32.6%;   /* same row as the coin / achievement, to the right */
+    width: 8%;
+    height: 8%;
+    transform: translate(-50%, -50%);
+    border-radius: 3px;
+    border: 1.5px solid rgba(0, 0, 0, 0.5);
+    /* A soft outer shadow plus a faint top inner highlight read the square as a
+     * 3D cube/block (the fill colour itself comes from the inline style). */
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.55), inset 0 1px 1px rgba(255, 255, 255, 0.28);
+    pointer-events: auto;
+}
+
+/* --- Building-block count badge: the number of remaining blocks, drawn inside
+ * the cube. As with the coin / achievement count badges it is a FIXED px value
+ * (not cqw) so it does not balloon on the wide self board; it matches the size
+ * it has on the compact other-players board. --- */
+.nr-buildingblock-count {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: rgba(26, 22, 34, 0.85);
+    box-shadow: 0 0 0 0.4px rgba(255, 255, 255, 0.85), 0 0.4px 0.9px rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font: 700 11px/1 system-ui, sans-serif;
     text-shadow: 0 0.24px 0.36px rgba(0, 0, 0, 0.7);
     pointer-events: none;
 }

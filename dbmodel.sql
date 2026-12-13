@@ -135,6 +135,7 @@ ALTER TABLE `player` ADD `player_influence`  TINYINT UNSIGNED NOT NULL DEFAULT 0
 ALTER TABLE `player` ADD `player_artisans`   TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Artisans currently held';
 ALTER TABLE `player` ADD `player_patricians` TINYINT UNSIGNED NOT NULL DEFAULT 3 COMMENT 'Patrician tokens in supply (3 at setup)';
 ALTER TABLE `player` ADD `player_achievements` TINYINT UNSIGNED NOT NULL DEFAULT 4 COMMENT 'Achievement tokens held (4 at setup)';
+ALTER TABLE `player` ADD `player_buildingblocks` TINYINT UNSIGNED NOT NULL DEFAULT 20 COMMENT 'Colored building blocks remaining (20 at setup, spent to place on the map)';
 
 
 -- Forum placements for the current round (Patricians, and later Legionnaires in

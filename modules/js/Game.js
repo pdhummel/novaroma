@@ -34,6 +34,7 @@
  *   influence: number,
  *   artisans: number,
  *   achievements: number,
+ *   buildingblocks: number,
  *   patricians: number
  * }} NovaRomaPlayer
  */
@@ -1155,6 +1156,12 @@ export class Game {
      *     hover text); no token / badge at 0. The token image is colour-specific,
      *     so the colour -> image name is resolved here (playerBoardName) and the
      *     file is chosen in CSS via [data-board], like the board art.
+     *   - Building blocks: a single colored cube (a plain square filled with the
+     *     player's own colour, set inline from player.color) to the right of the
+     *     achievement token when the player holds any, with the remaining count
+     *     as a number badge inside the cube (and as hover text); no cube / badge
+     *     at 0. The colour is the player's own (player.color), so there is no
+     *     colour-specific image to resolve — only the box style is in CSS.
      *
      * @param {HTMLElement} art the .nr-player-board-art element (positioned
      *   relative, so the children's percentages are relative to the board image)
@@ -1242,6 +1249,25 @@ export class Game {
             badge.textContent = String(achievements);
             el.appendChild(badge);
             el.title = `${achievements} ${achievements === 1 ? 'Achievement token' : 'Achievement tokens'}`;
+            art.appendChild(el);
+        }
+
+        // --- Building blocks: a single colored cube (the player's own color)
+        // to the right of the achievement token when the player holds any, with
+        // the remaining count as a number badge inside the cube (and as hover
+        // text); no cube / badge at 0. The color is the player's own
+        // (player.color), set inline; the count comes from player.buildingblocks
+        // (getBuildingBlocks / addBuildingBlocks on the backend; 20 at setup).
+        const buildingBlocks = Number(player.buildingblocks ?? 0);
+        if (buildingBlocks > 0) {
+            const el = document.createElement('div');
+            el.className = 'nr-buildingblock';
+            el.style.backgroundColor = '#' + String(player.color ?? '').replace('#', '');
+            const badge = document.createElement('span');
+            badge.className = 'nr-buildingblock-count';
+            badge.textContent = String(buildingBlocks);
+            el.appendChild(badge);
+            el.title = `${buildingBlocks} ${buildingBlocks === 1 ? 'Building Block' : 'Building Blocks'}`;
             art.appendChild(el);
         }
     }
