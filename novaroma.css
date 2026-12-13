@@ -515,4 +515,48 @@
     pointer-events: none;
 }
 
+/* --- Coins (money): a single silver coin (the head / obverse side, the
+ * generic "coins" icon) above the printed artisan pool, shown only when the
+ * player has money (Game.js renderPlayerResources) — no coin / placeholder at 0.
+ * The coin is round and square in aspect, so width = height; it sits at the
+ * same left as the artisan (30%) but above it (top 38%). The coin count is the
+ * number badge drawn inside the coin (and the hover text). --- */
+.nr-coin {
+    position: absolute;
+    left: 30%;
+    top: 38%;
+    width: 12%;
+    height: 12%;
+    transform: translate(-50%, -50%);
+    background-image: url('img/silver-coin-head.png');
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    pointer-events: auto;
+    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55));
+}
+
+/* --- Coin count badge: the number of coins, drawn inside the coin. ---
+ * As with the artisan count badge it is a FIXED px value (not cqw) so it does
+ * not balloon on the wide self board; it matches the size it has on the compact
+ * other-players board. */
+.nr-coin-count {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    background: rgba(26, 22, 34, 0.85);
+    box-shadow: 0 0 0 0.4px rgba(255, 255, 255, 0.85), 0 0.4px 0.9px rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font: 700 12px/1 system-ui, sans-serif;
+    text-shadow: 0 0.24px 0.36px rgba(0, 0, 0, 0.7);
+    pointer-events: none;
+}
+
 

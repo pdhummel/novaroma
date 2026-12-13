@@ -152,6 +152,17 @@ function renderPlayerResources(art, player) {
         el.title = `${artisans} ${artisans === 1 ? 'Artisan' : 'Artisans'}`;
         art.appendChild(el);
     }
+    const coins = Number(player.coins ?? 0);
+    if (coins > 0) {
+        const el = document.createElement('div');
+        el.className = 'nr-coin';
+        const badge = document.createElement('span');
+        badge.className = 'nr-coin-count';
+        badge.textContent = String(coins);
+        el.appendChild(badge);
+        el.title = `${coins} ${coins === 1 ? 'Coin' : 'Coins'}`;
+        art.appendChild(el);
+    }
 }
 
 function createPlayerBoard(player) {

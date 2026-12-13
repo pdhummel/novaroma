@@ -1144,6 +1144,10 @@ export class Game {
      *   - Artisans: a single artisan.png above the printed artisan when the
      *     count > 0, with the count shown as a number badge inside the figure
      *     (and as hover text); no figure / badge at 0.
+     *   - Coins: a single coin (the silver head, img/silver-coin-head.png)
+     *     above the printed artisan pool when the player has money, with the
+     *     total coin count as a number badge inside the coin (and as hover
+     *     text); no coin / badge at 0.
      *
      * @param {HTMLElement} art the .nr-player-board-art element (positioned
      *   relative, so the children's percentages are relative to the board image)
@@ -1193,6 +1197,23 @@ export class Game {
             badge.textContent = String(artisans);
             el.appendChild(badge);
             el.title = `${artisans} ${artisans === 1 ? 'Artisan' : 'Artisans'}`;
+            art.appendChild(el);
+        }
+
+        // --- Coins (money): a single coin (the silver head, a generic "coins"
+        // icon) above the printed artisan pool when the player has money, with
+        // the total coin count as a number badge inside the coin (no coin /
+        // badge at 0). The count comes from player.coins (getCoins / addCoins on
+        // the backend). ---
+        const coins = Number(player.coins ?? 0);
+        if (coins > 0) {
+            const el = document.createElement('div');
+            el.className = 'nr-coin';
+            const badge = document.createElement('span');
+            badge.className = 'nr-coin-count';
+            badge.textContent = String(coins);
+            el.appendChild(badge);
+            el.title = `${coins} ${coins === 1 ? 'Coin' : 'Coins'}`;
             art.appendChild(el);
         }
     }
