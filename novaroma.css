@@ -417,8 +417,8 @@
  *                sprite) on the square matching the current level — always
  *                shown; at level 0 it sits on the printed influence indicator
  *                (the red shield to the left of square 1);
- *   - artisans:  a single artisan.png over the "≤3" pool when the count > 0
- *                (the count is the hover text).
+ *   - artisans:  a single artisan.png above the printed artisan (lower-left),
+ *                shown only when the count > 0 (the count is the hover text).
  *
  * The goods tracker is a 1x6 vertical grid: the bottom row is level 0 and the
  * top row level 5, evenly spaced. Each good is one column of it (its X, fixed
@@ -470,12 +470,13 @@
     filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55));
 }
 
-/* --- Artisan pool: a single figure over the "≤3" slot (lower-left), shown
- * only when the count > 0 (Game.js). The count is the hover text. --- */
+/* --- Artisan pool: a single figure above the printed artisan (lower-left),
+ * shown only when the count > 0 (Game.js) — no figure / placeholder at 0. The
+ * count is the hover text. --- */
 .nr-artisan {
     position: absolute;
     left: 30%;
-    top: 70%;
+    top: 55%;
     width: 9%;
     height: 12%;
     transform: translate(-50%, -50%);
