@@ -477,8 +477,8 @@
     position: absolute;
     left: 30%;
     top: 55%;
-    width: 9%;
-    height: 12%;
+    width: 13.5%;
+    height: 18%;
     transform: translate(-50%, -50%);
     background-image: url('img/artisan.png');
     background-size: contain;
@@ -486,6 +486,33 @@
     background-repeat: no-repeat;
     pointer-events: auto;
     filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55));
+}
+
+/* --- Artisan count badge: the number of artisans, drawn inside the figure. ---
+ * The token box (.nr-artisan) is centred on artisan.png, so a badge near 50%/50%
+ * of the box lands on the figure's body. Sized as a FIXED px value (not cqw) so
+ * the badge does not balloon on the wide self board — it matches the size it has
+ * on the compact other-players board (~300px wide, see
+ * #nr-other-players .nr-player-board). Those px are the cqw values from the
+ * figure enlargement evaluated at 300px: box 4.95cqw ≈ 15px, font 3.75cqw ≈ 11px.
+ * Kept small enough that the figure stays visible around it. */
+.nr-artisan-count {
+    position: absolute;
+    left: 50%;
+    top: 53%;
+    transform: translate(-50%, -50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: rgba(26, 22, 34, 0.85);
+    box-shadow: 0 0 0 0.4px rgba(255, 255, 255, 0.85), 0 0.4px 0.9px rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font: 700 11px/1 system-ui, sans-serif;
+    text-shadow: 0 0.24px 0.36px rgba(0, 0, 0, 0.7);
+    pointer-events: none;
 }
 
 

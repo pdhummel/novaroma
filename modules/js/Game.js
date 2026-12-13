@@ -1141,8 +1141,9 @@ export class Game {
      *     chosen from the colour) on the square matching the level — always
      *     shown; at level 0 it sits on the printed influence indicator (the red
      *     shield to the left of square 1).
-     *   - Artisans: a single artisan.png over the "≤3" pool when the count > 0,
-     *     with the count as hover text.
+     *   - Artisans: a single artisan.png above the printed artisan when the
+     *     count > 0, with the count shown as a number badge inside the figure
+     *     (and as hover text); no figure / badge at 0.
      *
      * @param {HTMLElement} art the .nr-player-board-art element (positioned
      *   relative, so the children's percentages are relative to the board image)
@@ -1181,11 +1182,16 @@ export class Game {
         el.title = `Influence: ${influence}`;
         art.appendChild(el);
 
-        // --- Artisans: one figure over the "≤3" pool when the count > 0. ---
+        // --- Artisans: one figure above the printed artisan when the count > 0,
+        // with the count as a number badge inside the figure (no badge at 0). ---
         const artisans = Number(player.artisans ?? 0);
         if (artisans > 0) {
             const el = document.createElement('div');
             el.className = 'nr-artisan';
+            const badge = document.createElement('span');
+            badge.className = 'nr-artisan-count';
+            badge.textContent = String(artisans);
+            el.appendChild(badge);
             el.title = `${artisans} ${artisans === 1 ? 'Artisan' : 'Artisans'}`;
             art.appendChild(el);
         }

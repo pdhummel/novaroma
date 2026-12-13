@@ -145,6 +145,10 @@ function renderPlayerResources(art, player) {
     if (artisans > 0) {
         const el = document.createElement('div');
         el.className = 'nr-artisan';
+        const badge = document.createElement('span');
+        badge.className = 'nr-artisan-count';
+        badge.textContent = String(artisans);
+        el.appendChild(badge);
         el.title = `${artisans} ${artisans === 1 ? 'Artisan' : 'Artisans'}`;
         art.appendChild(el);
     }
