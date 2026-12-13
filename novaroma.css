@@ -403,7 +403,8 @@
     max-width: 300px;
 }
 
-/* ===== Player-board resource overlays (goods / influence / artisans) =====
+/* ===== Player-board resource overlays (goods / influence / artisans /
+ * coins / achievements) =====
  *
  * The player-board art (img/<colour>-player-board.jpg) already prints the
  * section "slots": the goods tracker (bottom-left), the 1-8 influence track
@@ -422,7 +423,13 @@
  *   - coins:     a single silver coin (silver-coin-head.png, the obverse, a
  *                generic "coins" icon) above the printed artisan pool, shown
  *                only when the player has money; the total count is the number
- *                badge inside the coin (and the hover text).
+ *                badge inside the coin (and the hover text);
+ *   - achievements: a single coloured token
+ *                (img/<colour>-achievement-token.png) to the right of the coins,
+ *                shown only when the player holds any; the total count is the
+ *                number badge inside the token (and the hover text). The token
+ *                image is colour-specific, chosen here via [data-board] (like the
+ *                board art).
  *
  * The goods tracker is a 1x6 vertical grid: the bottom row is level 0 and the
  * top row level 5, evenly spaced. Each good is one column of it (its X, fixed
@@ -545,6 +552,55 @@
  * not balloon on the wide self board; it matches the size it has on the compact
  * other-players board. */
 .nr-coin-count {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    background: rgba(26, 22, 34, 0.85);
+    box-shadow: 0 0 0 0.4px rgba(255, 255, 255, 0.85), 0 0.4px 0.9px rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font: 700 12px/1 system-ui, sans-serif;
+    text-shadow: 0 0.24px 0.36px rgba(0, 0, 0, 0.7);
+    pointer-events: none;
+}
+
+/* --- Achievements: a single token next to the coins (to the right, same row),
+ * shown only when the player holds any (Game.js renderPlayerResources) — no
+ * token / placeholder at 0. The token is colour-specific
+ * (img/<colour>-achievement-token.png), chosen in CSS via [data-board] exactly
+ * like the board art; the count is the number badge drawn inside the token (and
+ * the hover text). The token shares the coin's row (top 32.6%) but sits to its
+ * right (44%): the coin is 12% wide centred at 30% (spans 24-36%), so 44% clears
+ * it with a small gap. --- */
+.nr-achievement {
+    position: absolute;
+    left: 44%;
+    top: 32.6%;   /* same row as the coin, to its right */
+    width: 12%;
+    height: 12%;
+    transform: translate(-50%, -50%);
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    pointer-events: auto;
+    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55));
+}
+.nr-achievement[data-board="purple"] { background-image: url('img/purple-achievement-token.png'); }
+.nr-achievement[data-board="yellow"] { background-image: url('img/yellow-achievement-token.png'); }
+.nr-achievement[data-board="blue"]   { background-image: url('img/blue-achievement-token.png'); }
+.nr-achievement[data-board="pink"]   { background-image: url('img/pink-achievement-token.png'); }
+
+/* --- Achievement count badge: the number of achievement tokens, drawn inside
+ * the token. As with the coin / artisan count badges it is a FIXED px value
+ * (not cqw) so it does not balloon on the wide self board; it matches the size
+ * it has on the compact other-players board. --- */
+.nr-achievement-count {
     position: absolute;
     left: 50%;
     top: 50%;

@@ -90,6 +90,13 @@ class Game extends \Bga\GameFramework\Table
     private const STARTING_RESOURCE = 1;
 
     /**
+     * The number of Achievement tokens each player starts the game with
+     * (rulebook setup: 4; more are earned via the Race, up to a max of 7).
+     * Set per player in startingResources().
+     */
+    private const STARTING_ACHIEVEMENTS = 4;
+
+    /**
      * Setup the Forum board at game start.
      *
      * The 8 action tiles are placed in a random order across the 8 Forum slots
@@ -516,14 +523,15 @@ class Game extends \Bga\GameFramework\Table
 
     /**
      * The fixed starting-resource bundle every player receives at game start
-     * (rulebook setup): 1 of each good, 1 influence and 1 artisan. Unlike the
-     * coins, this bundle is identical for every player, so the map is keyed by
+     * (rulebook setup): 1 of each good, 1 influence, 1 artisan and 4 Achievement
+     * tokens. Unlike the coins, this bundle is identical for every player, so
+     * the map is keyed by
      * player-column suffix (the column is `player_` . $suffix) rather than by
      * player id; the coin bundle is per-position and handled separately (see
      * startingCoins).
      *
      * @return array<string,int> map of column suffix (e.g. "wheat", "influence",
-     *   "artisans") => starting count
+     *   "artisans", "achievements") => starting count
      */
     private function startingResources(): array
     {
@@ -533,6 +541,9 @@ class Game extends \Bga\GameFramework\Table
         }
         $resources['influence'] = self::STARTING_RESOURCE;
         $resources['artisans']  = self::STARTING_RESOURCE;
+        // Achievement tokens: a fixed starting bundle (4, see
+        // STARTING_ACHIEVEMENTS), like the goods/influence/artisans above.
+        $resources['achievements'] = self::STARTING_ACHIEVEMENTS;
         return $resources;
     }
 
@@ -548,7 +559,7 @@ class Game extends \Bga\GameFramework\Table
      */
     private function coercePlayerResources(array &$players): void
     {
-        $resources = ['wheat', 'wine', 'stone', 'wood', 'horse', 'coins', 'influence', 'artisans', 'patricians'];
+        $resources = ['wheat', 'wine', 'stone', 'wood', 'horse', 'coins', 'influence', 'artisans', 'achievements', 'patricians'];
         foreach ($players as $id => $player) {
             foreach ($resources as $r) {
                 $players[$id][$r] = (int) ($player[$r] ?? 0);
@@ -842,11 +853,12 @@ class Game extends \Bga\GameFramework\Table
     // -------------------------------------------------------------------------
     // Player board: resource trackers.
     //
-    // The player board's goods (0-5), influence (0-8, over 8 -> 1 coin each) and
-    // Artisan pool (max 3) live as columns on the `player` table. The caps come
+    // The player board's goods (0-5), influence (0-8, over 8 -> 1 coin each),
+    // Artisan pool (max 3) and held Achievement tokens (4 at setup) live as
+    // columns on the `player` table. The caps come
     // from PlayerBoard (single source of truth); these helpers read and write
     // them, clamping to the caps and applying the over-8-to-coins rule. Coins
-    // are never capped.
+    // and Achievements are never capped (a count is only floored at 0).
     // -------------------------------------------------------------------------
 
     /**
@@ -869,6 +881,18 @@ class Game extends \Bga\GameFramework\Table
     public function getCoins(int $playerId): int
     {
         return (int) $this->getPlayerResource($playerId, 'coins');
+    }
+
+    /**
+     * Read a player's held Achievement tokens (uncapped; 4 at setup, more are
+     * earned via the Race, up to a max of 7).
+     *
+     * @param int $playerId
+     * @return int
+     */
+    public function getAchievements(int $playerId): int
+    {
+        return (int) $this->getPlayerResource($playerId, 'achievements');
     }
 
     /**
@@ -901,7 +925,8 @@ class Game extends \Bga\GameFramework\Table
     /**
      * Read one raw resource column for a player (returns 0 when the player has
      * no row). This is the shared read for getGood / getInfluence /
-     * getArtisans / getCoins; the column name is `player_` . $resource.
+     * getArtisans / getCoins / getAchievements; the column name is
+     * `player_` . $resource.
      *
      * @param int    $playerId
      * @param string $resource a resource column suffix, e.g. "wheat" or "coins"
@@ -1019,6 +1044,38 @@ class Game extends \Bga\GameFramework\Table
     public function addArtisans(int $playerId, int $delta): int
     {
         return $this->setArtisans($playerId, $this->getArtisans($playerId) + $delta);
+    }
+
+    /**
+     * Set a player's held Achievement tokens. Like coins the count is not capped
+     * (up to 7 in play: 4 at setup + 3 earned via the Race), but a negative
+     * value is floored at 0 (you cannot hold fewer than zero tokens).
+     *
+     * @param int $playerId
+     * @param int $value the requested count (may be negative; it is floored at 0)
+     * @return int the count actually stored
+     */
+    public function setAchievements(int $playerId, int $value): int
+    {
+        $count = max(0, $value);
+        static::DbQuery(
+            "UPDATE `player` SET `player_achievements` = " . (int) $count .
+            " WHERE `player_id` = " . (int) $playerId
+        );
+        return $count;
+    }
+
+    /**
+     * Change a player's held Achievement tokens by $delta (positive to earn,
+     * negative to place on the Mosaic), floored at 0.
+     *
+     * @param int $playerId
+     * @param int $delta the change (e.g. +1 to earn, -1 to place)
+     * @return int the count actually stored
+     */
+    public function addAchievements(int $playerId, int $delta): int
+    {
+        return $this->setAchievements($playerId, $this->getAchievements($playerId) + $delta);
     }
 
     // -------------------------------------------------------------------------
@@ -1306,14 +1363,15 @@ class Game extends \Bga\GameFramework\Table
         $result['me'] = (int) $currentPlayerId;
 
         // Get information about players, including each player's resources
-        // (goods, coins, influence, artisans, patricians) added in dbmodel.sql.
+        // (goods, coins, influence, artisans, achievements, patricians) added in
+        // dbmodel.sql.
         $result["players"] = $this->getCollectionFromDb(
             "SELECT `player_id` AS `id`, `player_name` AS `name`, `player_color` AS `color`, `player_score` AS `score`, " .
             "`player_wheat` AS `wheat`, `player_wine` AS `wine`, " .
             "`player_stone` AS `stone`, `player_wood` AS `wood`, " .
             "`player_horse` AS `horse`, `player_coins` AS `coins`, " .
             "`player_influence` AS `influence`, `player_artisans` AS `artisans`, " .
-            "`player_patricians` AS `patricians` FROM `player`"
+            "`player_achievements` AS `achievements`, `player_patricians` AS `patricians` FROM `player`"
         );
         $this->coercePlayerResources($result["players"]);
         $this->playerEnergy->fillResult($result);
@@ -1393,7 +1451,8 @@ class Game extends \Bga\GameFramework\Table
 
         // Create players based on generic information, including the starting
         // coins and the fixed starting-resource bundle (goods, influence,
-        // artisans). The patricians column keeps its dbmodel default (3).
+        // artisans, achievements). The patricians column keeps its dbmodel
+        // default (3).
         static::DbQuery(
             sprintf(
                 "INSERT INTO `player` (`player_id`, `player_color`, `player_name`, `player_coins`, %s) VALUES %s",

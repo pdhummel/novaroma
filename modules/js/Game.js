@@ -33,6 +33,7 @@
  *   coins: number,
  *   influence: number,
  *   artisans: number,
+ *   achievements: number,
  *   patricians: number
  * }} NovaRomaPlayer
  */
@@ -1093,7 +1094,7 @@ export class Game {
     /**
      * Build the DOM for one player's board: the player's name over the coloured
      * player-board art, with the player's current resources (goods, influence,
-     * artisans, coins) overlaid on the board's printed slots. The colour -> image name
+     * artisans, coins, achievements) overlaid on the board's printed slots. The colour -> image name
      * is resolved here (the single source of truth for which art shows for which
      * colour, mirroring ForumArea / PlayerBoard); the image file is set in CSS
      * via the art's data-board attribute (so the URL resolves relative to the
@@ -1148,6 +1149,12 @@ export class Game {
      *     above the printed artisan pool when the player has money, with the
      *     total coin count as a number badge inside the coin (and as hover
      *     text); no coin / badge at 0.
+     *   - Achievements: a single token (img/<colour>-achievement-token.png, the
+     *     player's coloured achievement) next to the coins when the player holds
+     *     any, with the total count as a number badge inside the token (and as
+     *     hover text); no token / badge at 0. The token image is colour-specific,
+     *     so the colour -> image name is resolved here (playerBoardName) and the
+     *     file is chosen in CSS via [data-board], like the board art.
      *
      * @param {HTMLElement} art the .nr-player-board-art element (positioned
      *   relative, so the children's percentages are relative to the board image)
@@ -1214,6 +1221,27 @@ export class Game {
             badge.textContent = String(coins);
             el.appendChild(badge);
             el.title = `${coins} ${coins === 1 ? 'Coin' : 'Coins'}`;
+            art.appendChild(el);
+        }
+
+        // --- Achievements: a single token (img/<colour>-achievement-token.png,
+        // the player's coloured achievement) placed next to the coins when the
+        // player holds any, with the total count as a number badge inside the
+        // token (no token / badge at 0). The token image is colour-specific, so
+        // the colour -> image name is resolved here (playerBoardName, the same
+        // map as the board art) and the file is chosen in CSS via [data-board].
+        // The count comes from player.achievements (getAchievements /
+        // addAchievements on the backend; 4 at setup). ---
+        const achievements = Number(player.achievements ?? 0);
+        if (achievements > 0) {
+            const el = document.createElement('div');
+            el.className = 'nr-achievement';
+            el.dataset.board = Game.playerBoardName(player.color);
+            const badge = document.createElement('span');
+            badge.className = 'nr-achievement-count';
+            badge.textContent = String(achievements);
+            el.appendChild(badge);
+            el.title = `${achievements} ${achievements === 1 ? 'Achievement token' : 'Achievement tokens'}`;
             art.appendChild(el);
         }
     }

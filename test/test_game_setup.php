@@ -125,27 +125,27 @@ namespace {
     }
 
     // -----------------------------------------------------------------------
-    // 2. coercePlayerResources: string->int for the nine resource counts.
+    // 2. coercePlayerResources: string->int for the ten resource counts.
     // -----------------------------------------------------------------------
     echo "\n[2] coercePlayerResources\n";
 
-    // The DB returns every value as a string; the nine resource counts must
+    // The DB returns every value as a string; the ten resource counts must
     // become ints (id/score are left as returned).
     $players = [
         1 => [
             'id' => '1', 'score' => '0',
             'wheat' => '3', 'wine' => '0', 'stone' => '5', 'wood' => '2', 'horse' => '1',
-            'coins' => '12', 'influence' => '8', 'artisans' => '3', 'patricians' => '3',
+            'coins' => '12', 'influence' => '8', 'artisans' => '3', 'achievements' => '5', 'patricians' => '3',
         ],
     ];
     $coerce->invokeArgs($game, [&$players]);
     $p = $players[1];
     assert_true(
-        $p['wheat'] === 3 && $p['stone'] === 5 && $p['coins'] === 12 && $p['patricians'] === 3,
+        $p['wheat'] === 3 && $p['stone'] === 5 && $p['coins'] === 12 && $p['patricians'] === 3 && $p['achievements'] === 5,
         'string resource counts coerced to int',
         $failures, $checks
     );
-    assert_true(is_int($p['influence']) && is_int($p['artisans']) && is_int($p['wine']), 'all nine resources are ints', $failures, $checks);
+    assert_true(is_int($p['influence']) && is_int($p['artisans']) && is_int($p['wine']) && is_int($p['achievements']), 'all ten resources are ints', $failures, $checks);
     assert_true($p['id'] === '1' && $p['score'] === '0', 'id/score left untouched by coercion', $failures, $checks);
 
     // Missing resource fields default to 0.
@@ -173,23 +173,28 @@ namespace {
 
     $resources = $startingResources->invoke($game);
 
-    // Exactly the 5 goods + influence + artisans, nothing else (the coins are
-    // per-position and handled separately by startingCoins).
-    $expectedSuffixes = ['wheat', 'wood', 'stone', 'wine', 'horse', 'influence', 'artisans'];
+    // Exactly the 5 goods + influence + artisans + achievements, nothing else
+    // (the coins are per-position and handled separately by startingCoins).
+    $expectedSuffixes = ['wheat', 'wood', 'stone', 'wine', 'horse', 'influence', 'artisans', 'achievements'];
     assert_true(
         array_keys($resources) === $expectedSuffixes,
-        'starts with 5 goods + influence + artisans (no extras)',
+        'starts with 5 goods + influence + artisans + achievements (no extras)',
         $failures, $checks
     );
 
-    // Every starting resource is 1 (rulebook setup).
-    $allOnes = true;
-    foreach ($resources as $value) {
-        if ($value !== 1) {
-            $allOnes = false;
+    // The 5 goods, influence and artisans all start at 1; the achievements start
+    // at 4 (rulebook setup: each player holds 4 achievement tokens).
+    $correct = true;
+    foreach ($resources as $suffix => $value) {
+        if ($suffix === 'achievements') {
+            if ($value !== 4) {
+                $correct = false;
+            }
+        } elseif ($value !== 1) {
+            $correct = false;
         }
     }
-    assert_true($allOnes, 'every starting resource is 1', $failures, $checks);
+    assert_true($correct, 'goods/influence/artisans start at 1, achievements at 4', $failures, $checks);
 
     // The good suffixes are exactly PlayerBoard::GOODS, in order, and the two
     // special resources are appended after them (so the INSERT column order is
