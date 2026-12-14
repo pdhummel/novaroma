@@ -3,7 +3,7 @@
  * Standalone test for Nova Roma game-setup logic in Game.php:
  *   - startingCoins()         (rulebook setup step 19: 3/4/5/6 coins clockwise
  *                              from the First Player Token holder)
- *   - coercePlayerResources() (string->int for the nine player resource counts)
+ *   - coercePlayerResources() (string->int for the twelve player resource counts)
  *
  * Run from the project root:  php test_game_setup.php
  *
@@ -125,17 +125,18 @@ namespace {
     }
 
     // -----------------------------------------------------------------------
-    // 2. coercePlayerResources: string->int for the ten resource counts.
+    // 2. coercePlayerResources: string->int for the twelve resource counts.
     // -----------------------------------------------------------------------
     echo "\n[2] coercePlayerResources\n";
 
-    // The DB returns every value as a string; the ten resource counts must
+    // The DB returns every value as a string; the twelve resource counts must
     // become ints (id/score are left as returned).
     $players = [
         1 => [
             'id' => '1', 'score' => '0',
             'wheat' => '3', 'wine' => '0', 'stone' => '5', 'wood' => '2', 'horse' => '1',
             'coins' => '12', 'influence' => '8', 'artisans' => '3', 'achievements' => '5', 'patricians' => '3',
+            'legionnaires' => '2',
             'buildingblocks' => '20',
         ],
     ];
@@ -143,14 +144,15 @@ namespace {
     $p = $players[1];
     assert_true(
         $p['wheat'] === 3 && $p['stone'] === 5 && $p['coins'] === 12 && $p['patricians'] === 3
+            && $p['legionnaires'] === 2
             && $p['achievements'] === 5 && $p['buildingblocks'] === 20,
         'string resource counts coerced to int',
         $failures, $checks
     );
     assert_true(
         is_int($p['influence']) && is_int($p['artisans']) && is_int($p['wine'])
-            && is_int($p['achievements']) && is_int($p['buildingblocks']),
-        'all eleven resources are ints',
+            && is_int($p['achievements']) && is_int($p['buildingblocks']) && is_int($p['legionnaires']),
+        'all twelve resources are ints',
         $failures, $checks
     );
     assert_true($p['id'] === '1' && $p['score'] === '0', 'id/score left untouched by coercion', $failures, $checks);
@@ -159,7 +161,8 @@ namespace {
     $players = [7 => ['id' => '7', 'score' => '0']];
     $coerce->invokeArgs($game, [&$players]);
     assert_true(
-        $players[7]['wheat'] === 0 && $players[7]['coins'] === 0 && $players[7]['patricians'] === 0,
+        $players[7]['wheat'] === 0 && $players[7]['coins'] === 0 && $players[7]['patricians'] === 0
+            && $players[7]['legionnaires'] === 0,
         'missing resource fields default to 0',
         $failures, $checks
     );

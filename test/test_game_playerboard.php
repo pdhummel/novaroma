@@ -78,13 +78,14 @@ namespace Bga\GameFramework {
         }
 
         /** Seed a player's resource row (defaults to all-zero, patricians 3,
-         *  achievements 4, building blocks 20 — the game's starting state). */
+         *  achievements 4, building blocks 20, legionnaires 0 — the game's
+         *  starting state for a standard game). */
         public static function seedPlayer(int $pid, array $resources = []): void
         {
             self::$players[$pid] = array_merge([
                 'wheat' => 0, 'wine' => 0, 'stone' => 0, 'wood' => 0, 'horse' => 0,
                 'coins' => 0, 'influence' => 0, 'artisans' => 0,
-                'achievements' => 4, 'patricians' => 3, 'buildingblocks' => 20,
+                'achievements' => 4, 'patricians' => 3, 'legionnaires' => 0, 'buildingblocks' => 20,
             ], $resources);
         }
 
@@ -431,9 +432,32 @@ namespace {
     assert_true($g->getBuildingBlocks(9) === 0, 'getBuildingBlocks is 0 for an unknown player', $failures, $checks);
 
     // -----------------------------------------------------------------------
-    // 7. Estate grid: place / occupancy / remove / replace.
+    // 7. Legionnaires: get / set / add (floor at 0, no cap; 2 at setup in a
+    //    2-player game, 0 otherwise).
     // -----------------------------------------------------------------------
-    echo "\n[7] Estate grid place / occupancy / remove\n";
+    echo "\n[7] Legionnaires (setLegionnaires / addLegionnaires, floor at 0)\n";
+
+    $g = make_game();
+    Table::seedPlayer(1, ['legionnaires' => 2]);
+    // A 2-player game starts each player with 2 Legionnaires (the setup value).
+    assert_true($g->getLegionnaires(1) === 2, 'a 2-player player starts with 2 legionnaires', $failures, $checks);
+    // setLegionnaires stores the value (uncapped, like coins/building blocks).
+    assert_true($g->setLegionnaires(1, 1) === 1, 'setLegionnaires(1) stores 1', $failures, $checks);
+    assert_true($g->getLegionnaires(1) === 1, 'getLegionnaires after setLegionnaires(1) is 1', $failures, $checks);
+    // A negative value is floored at 0 (you cannot hold fewer than zero).
+    assert_true($g->setLegionnaires(1, -3) === 0, 'setLegionnaires(-3) floors to 0', $failures, $checks);
+    assert_true($g->getLegionnaires(1) === 0, 'getLegionnaires after a negative set is 0', $failures, $checks);
+    // addLegionnaires sums then floors at 0 (spending below 0 is clamped).
+    assert_true($g->addLegionnaires(1, 2) === 2, 'addLegionnaires(+2) from 0 = 2', $failures, $checks);
+    assert_true($g->addLegionnaires(1, -1) === 1, 'addLegionnaires(-1) from 2 = 1 (placing one)', $failures, $checks);
+    assert_true($g->addLegionnaires(1, -10) === 0, 'addLegionnaires over-spend floors to 0', $failures, $checks);
+    // A player with no row defaults to 0 (a non-2-player game holds none).
+    assert_true($g->getLegionnaires(9) === 0, 'getLegionnaires is 0 for an unknown player', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 8. Estate grid: place / occupancy / remove / replace.
+    // -----------------------------------------------------------------------
+    echo "\n[8] Estate grid place / occupancy / remove\n";
 
     $g = make_game();
     Table::seedPlayer(1);
@@ -476,9 +500,9 @@ namespace {
     );
 
     // -----------------------------------------------------------------------
-    // 8. Estate grid: replace (upgrade: discard old, place new).
+    // 9. Estate grid: replace (upgrade: discard old, place new).
     // -----------------------------------------------------------------------
-    echo "\n[8] Estate grid replace\n";
+    echo "\n[9] Estate grid replace\n";
 
     $g = make_game();
     Table::seedPlayer(1);
@@ -497,9 +521,9 @@ namespace {
     assert_throws(static fn () => $g->replaceEstateTile(1, 5, 0, 'x'), 'out-of-range replace throws', $failures, $checks);
 
     // -----------------------------------------------------------------------
-    // 9. getEstateGrid: full 9-cell grid, row-major, with labels + tiles.
+    // 10. getEstateGrid: full 9-cell grid, row-major, with labels + tiles.
     // -----------------------------------------------------------------------
-    echo "\n[9] getEstateGrid\n";
+    echo "\n[10] getEstateGrid\n";
 
     $g = make_game();
     Table::seedPlayer(1);
@@ -532,9 +556,9 @@ namespace {
     assert_true(count($empty) === 9 && !array_filter($empty, static fn ($c) => $c['occupied']), 'a player with no tiles gets a full empty grid', $failures, $checks);
 
     // -----------------------------------------------------------------------
-    // 10. getEstateGridState + playerIds (all players, keyed by id).
+    // 11. getEstateGridState + playerIds (all players, keyed by id).
     // -----------------------------------------------------------------------
-    echo "\n[10] getEstateGridState / playerIds\n";
+    echo "\n[11] getEstateGridState / playerIds\n";
 
     $g = make_game();
     Table::seedPlayer(2);

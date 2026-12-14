@@ -301,6 +301,16 @@ namespace {
     Table::$playerCount = 2;
     assert_true($g->playerCount() === 2, 'playerCount reflects the player count', $failures, $checks);
 
+    // isTwoPlayerGame is true only for exactly two players (the Legionnaire
+    // variant); it is what setupNewGame uses to grant 2 Legionnaires a player.
+    Table::$playerCount = 4;
+    assert_true($g->isTwoPlayerGame() === false, 'isTwoPlayerGame is false for 4 players', $failures, $checks);
+    Table::$playerCount = 3;
+    assert_true($g->isTwoPlayerGame() === false, 'isTwoPlayerGame is false for 3 players', $failures, $checks);
+    Table::$playerCount = 2;
+    assert_true($g->isTwoPlayerGame() === true, 'isTwoPlayerGame is true for 2 players', $failures, $checks);
+    Table::$playerCount = 4;
+
     assert_true($g->isCellOccupied(1, 0, 0) === false, 'empty cell is not occupied', $failures, $checks);
     assert_true($g->countPatriciansThisRound(1) === 0, 'no Patricians placed initially', $failures, $checks);
 

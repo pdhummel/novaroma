@@ -35,7 +35,8 @@
  *   artisans: number,
  *   achievements: number,
  *   buildingblocks: number,
- *   patricians: number
+ *   patricians: number,
+ *   legionnaires: number
  * }} NovaRomaPlayer
  */
 /**
@@ -1300,6 +1301,28 @@ export class Game {
             badge.textContent = String(patricians);
             el.appendChild(badge);
             el.title = `${patricians} ${patricians === 1 ? 'Patrician' : 'Patricians'}`;
+            art.appendChild(el);
+        }
+
+        // --- Legionnaires: a single figure (img/legionnaire.png, one shared
+        // image, NOT colour-specific) to the right of the patrician (on the
+        // patrician's row) when the player holds any, with the available count
+        // as a number badge inside the figure (no figure / badge at 0). Each
+        // round a 2-player game gives every player 2 Legionnaires (placed on the
+        // Forum after each Patrician and recalled in Cleanup); the count is the
+        // number the player still holds (player.legionnaires, 2 at setup in a
+        // 2-player game, 0 in every other variant). The image is the same for
+        // every player, so it is a fixed CSS file (no colour -> image resolve,
+        // no [data-board]).
+        const legionnaires = Number(player.legionnaires ?? 0);
+        if (legionnaires > 0) {
+            const el = document.createElement('div');
+            el.className = 'nr-legionnaire-resource';
+            const badge = document.createElement('span');
+            badge.className = 'nr-legionnaire-resource-count';
+            badge.textContent = String(legionnaires);
+            el.appendChild(badge);
+            el.title = `${legionnaires} ${legionnaires === 1 ? 'Legionnaire' : 'Legionnaires'}`;
             art.appendChild(el);
         }
     }

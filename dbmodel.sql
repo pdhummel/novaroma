@@ -117,11 +117,13 @@ CREATE TABLE IF NOT EXISTS `emperor_placement` (
 -- (each capped at 5, excess is wasted), a coin pile, an influence level (capped
 -- at 8, anything over 8 is converted to 1 coin each), the Artisans currently
 -- held, the Achievement tokens held (4 at setup, placed on the Mosaic and
--- earned via the Race), and the Patrician tokens still in their personal supply
--- (3 at setup, placed on the Forum and recalled in Cleanup each round).
+-- earned via the Race), the Patrician tokens still in their personal supply
+-- (3 at setup, placed on the Forum and recalled in Cleanup each round), and the
+-- Legionnaire tokens still in supply (0 normally, 2 at setup in a 2-player game,
+-- placed on the Forum after each Patrician and recalled in Cleanup each round).
 --
--- Defaults: goods/coins/influence/artisans start at 0, Achievements start at 4,
--- Patricians start at 3.
+-- Defaults: goods/coins/influence/artisans/legionnaires start at 0,
+-- Achievements start at 4, Patricians start at 3.
 -- The starting coin amounts depend on turn order and are set per player in
 -- Game::setupNewGame (rulebook setup step 19: 3/4/5/6 coins for the 1st through
 -- 4th players, clockwise from the First Player Token holder).
@@ -134,6 +136,7 @@ ALTER TABLE `player` ADD `player_coins`      SMALLINT UNSIGNED NOT NULL DEFAULT 
 ALTER TABLE `player` ADD `player_influence`  TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Influence level (0-8, over 8 becomes 1 coin each)';
 ALTER TABLE `player` ADD `player_artisans`   TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Artisans currently held';
 ALTER TABLE `player` ADD `player_patricians` TINYINT UNSIGNED NOT NULL DEFAULT 3 COMMENT 'Patrician tokens in supply (3 at setup)';
+ALTER TABLE `player` ADD `player_legionnaires` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Legionnaire tokens in supply (0 normally, 2 at setup in a 2-player game; placed on the Forum after each Patrician and recalled in Cleanup each round)';
 ALTER TABLE `player` ADD `player_achievements` TINYINT UNSIGNED NOT NULL DEFAULT 4 COMMENT 'Achievement tokens held (4 at setup)';
 ALTER TABLE `player` ADD `player_buildingblocks` TINYINT UNSIGNED NOT NULL DEFAULT 20 COMMENT 'Colored building blocks remaining (20 at setup, spent to place on the map)';
 

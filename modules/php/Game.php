@@ -61,6 +61,15 @@ class Game extends \Bga\GameFramework\Table
     public const PATRICIANS_PER_ROUND = 3;
 
     /**
+     * Legionnaires each player has in a 2-player game (rulebook 2P variant: each
+     * player has 2 Legionnaires, placed on the Forum after the 1st and 2nd
+     * Patrician and recalled in Cleanup). 0 in every other variant. This drives
+     * the per-player starting count (setupNewGame) and the 2P Forum/Cleanup
+     * branches (later). A round has no Legionnaires unless isTwoPlayerGame().
+     */
+    public const LEGIONNAIRES_PER_PLAYER = 2;
+
+    /**
      * The three phases of each round, in order (rulebook gameplay section).
      * Stored as the "phase" global var and exposed via getAllDatas.
      */
@@ -570,7 +579,7 @@ class Game extends \Bga\GameFramework\Table
      */
     private function coercePlayerResources(array &$players): void
     {
-        $resources = ['wheat', 'wine', 'stone', 'wood', 'horse', 'coins', 'influence', 'artisans', 'achievements', 'patricians', 'buildingblocks'];
+        $resources = ['wheat', 'wine', 'stone', 'wood', 'horse', 'coins', 'influence', 'artisans', 'achievements', 'patricians', 'legionnaires', 'buildingblocks'];
         foreach ($players as $id => $player) {
             foreach ($resources as $r) {
                 $players[$id][$r] = (int) ($player[$r] ?? 0);
@@ -641,6 +650,20 @@ class Game extends \Bga\GameFramework\Table
         $rows = $this->getCollectionFromDb("SELECT COUNT(*) AS n FROM `player`");
         $row = $this->firstRow($rows);
         return $row === null ? 0 : (int) ($row['n'] ?? 0);
+    }
+
+    /**
+     * Whether this is a 2-player game (the Legionnaire variant). A 2-player game
+     * is exactly two players (rulebook 2P variant: each player has 2 Legionnaires,
+     * placed on the Forum after the 1st and 2nd Patrician and recalled in
+     * Cleanup). This drives the per-player starting Legionnaire count
+     * (setupNewGame) and the 2P Forum/Cleanup branches (a later step).
+     *
+     * @return bool
+     */
+    public function isTwoPlayerGame(): bool
+    {
+        return $this->playerCount() === 2;
     }
 
     // -------------------------------------------------------------------------
@@ -1133,6 +1156,52 @@ class Game extends \Bga\GameFramework\Table
         return $this->setBuildingBlocks($playerId, $this->getBuildingBlocks($playerId) + $delta);
     }
 
+    /**
+     * Read a player's Legionnaire tokens still in supply (uncapped; 2 at setup
+     * in a 2-player game, placed on the Forum after each Patrician and recalled
+     * in Cleanup each round, so the count returns to 2 at the start of every
+     * round). 0 in every non-2-player variant.
+     *
+     * @param int $playerId
+     * @return int
+     */
+    public function getLegionnaires(int $playerId): int
+    {
+        return (int) $this->getPlayerResource($playerId, 'legionnaires');
+    }
+
+    /**
+     * Set a player's Legionnaire tokens still in supply. Like coins and building
+     * blocks the count is not capped, but a negative value is floored at 0 (you
+     * cannot hold fewer than zero Legionnaires).
+     *
+     * @param int $playerId
+     * @param int $value the requested count (may be negative; it is floored at 0)
+     * @return int the count actually stored
+     */
+    public function setLegionnaires(int $playerId, int $value): int
+    {
+        $count = max(0, $value);
+        static::DbQuery(
+            "UPDATE `player` SET `player_legionnaires` = " . (int) $count .
+            " WHERE `player_id` = " . (int) $playerId
+        );
+        return $count;
+    }
+
+    /**
+     * Change a player's Legionnaire tokens still in supply by $delta (positive to
+     * gain/refresh, negative to place on the Forum), floored at 0.
+     *
+     * @param int $playerId
+     * @param int $delta the change (e.g. +2 to refresh in Cleanup, -1 to place one)
+     * @return int the count actually stored
+     */
+    public function addLegionnaires(int $playerId, int $delta): int
+    {
+        return $this->setLegionnaires($playerId, $this->getLegionnaires($playerId) + $delta);
+    }
+
     // -------------------------------------------------------------------------
     // Player board: the 3x3 Estate tile grid (the Production Area).
     //
@@ -1427,6 +1496,7 @@ class Game extends \Bga\GameFramework\Table
             "`player_horse` AS `horse`, `player_coins` AS `coins`, " .
             "`player_influence` AS `influence`, `player_artisans` AS `artisans`, " .
             "`player_achievements` AS `achievements`, `player_patricians` AS `patricians`, " .
+            "`player_legionnaires` AS `legionnaires`, " .
             "`player_buildingblocks` AS `buildingblocks` FROM `player`"
         );
         $this->coercePlayerResources($result["players"]);
@@ -1490,7 +1560,15 @@ class Game extends \Bga\GameFramework\Table
             array_keys($startingResources)
         );
         $resourceValues = array_values($startingResources);
-        $valueFormat = "(%s, '%s', '%s', %s" . str_repeat(', %s', count($resourceValues)) . ')';
+
+        // Legionnaires: 2 per player in a 2-player game (rulebook 2P variant),
+        // 0 in every other variant. The count is the same for every player in
+        // the game (unlike the per-position coins), so it is added as one more
+        // fixed column to the INSERT rather than per player.
+        $legionnaires = count($players) === 2 ? self::LEGIONNAIRES_PER_PLAYER : 0;
+
+        // Each row: (player_id, color, name, coins, legionnaires, ...resources).
+        $valueFormat = "(%s, '%s', '%s', %s, %s" . str_repeat(', %s', count($resourceValues)) . ')';
 
         foreach ($players as $player_id => $player) {
             // Now you can access both $player_id and $player array
@@ -1501,17 +1579,18 @@ class Game extends \Bga\GameFramework\Table
                     array_shift($default_colors),
                     addslashes($player["player_name"]),
                     (int) $startingCoins[$player_id],
+                    (int) $legionnaires,
                 ], $resourceValues)
             );
         }
 
         // Create players based on generic information, including the starting
-        // coins and the fixed starting-resource bundle (goods, influence,
-        // artisans, achievements). The patricians column keeps its dbmodel
-        // default (3).
+        // coins, the fixed starting-resource bundle (goods, influence, artisans,
+        // achievements) and the per-player Legionnaire count (2 in a 2-player
+        // game, 0 otherwise). The patricians column keeps its dbmodel default (3).
         static::DbQuery(
             sprintf(
-                "INSERT INTO `player` (`player_id`, `player_color`, `player_name`, `player_coins`, %s) VALUES %s",
+                "INSERT INTO `player` (`player_id`, `player_color`, `player_name`, `player_coins`, `player_legionnaires`, %s) VALUES %s",
                 implode(', ', $resourceColumns),
                 implode(",", $query_values)
             )
