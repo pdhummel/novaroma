@@ -673,4 +673,59 @@
     pointer-events: none;
 }
 
+/* --- Patricians: a single figure (img/<colour>-patrician.png, the player's
+ * coloured patrician) placed next to the artisan pool (to its right, on the
+ * artisan's row), shown only when the player has any available patricians
+ * (Game.js renderPlayerResources) — no figure / placeholder at 0. Each round a
+ * player has 3 Patricians (placed on the Forum and recalled in Cleanup); the
+ * count shown is the number of Patricians the player still holds
+ * (player.patricians, 3 at setup). The patrician image is colour-specific, so
+ * the colour -> image name is resolved in JS (playerBoardName) and the file is
+ * chosen in CSS via [data-board], like the board art / achievement token. The
+ * available count is the number badge drawn inside the figure (and the hover
+ * text). The patrician shares the artisan's row (top 49.6%) and sits to its
+ * right; the figure is taller / narrower than the artisan, so it is sized from
+ * its own aspect ratio (width ~= 0.6 * height). --- */
+.nr-patrician-resource {
+    position: absolute;
+    left: 43%;
+    top: 49.6%;   /* same row as the artisan pool, to its right */
+    width: 10.2%;
+    height: 17%;
+    transform: translate(-50%, -50%);
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    pointer-events: auto;
+    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55));
+}
+.nr-patrician-resource[data-board="purple"] { background-image: url('img/purple-patrician.png'); }
+.nr-patrician-resource[data-board="yellow"] { background-image: url('img/yellow-patrician.png'); }
+.nr-patrician-resource[data-board="blue"]   { background-image: url('img/blue-patrician.png'); }
+.nr-patrician-resource[data-board="pink"]   { background-image: url('img/pink-patrician.png'); }
+
+/* --- Patrician count badge: the number of available patricians, drawn inside
+ * the figure. As with the coin / achievement / artisan count badges it is a
+ * FIXED px value (not cqw) so it does not balloon on the wide self board; it
+ * matches the size it has on the compact other-players board. Placed on the
+ * figure's torso (lower-middle), below the face. --- */
+.nr-patrician-resource-count {
+    position: absolute;
+    left: 50%;
+    top: 62%;
+    transform: translate(-50%, -50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: rgba(26, 22, 34, 0.85);
+    box-shadow: 0 0 0 0.4px rgba(255, 255, 255, 0.85), 0 0.4px 0.9px rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font: 700 11px/1 system-ui, sans-serif;
+    text-shadow: 0 0.24px 0.36px rgba(0, 0, 0, 0.7);
+    pointer-events: none;
+}
+
 

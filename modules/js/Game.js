@@ -1162,6 +1162,15 @@ export class Game {
      *     as a number badge inside the cube (and as hover text); no cube / badge
      *     at 0. The colour is the player's own (player.color), so there is no
      *     colour-specific image to resolve — only the box style is in CSS.
+     *   - Patricians: a single figure (img/<colour>-patrician.png, the player's
+     *     coloured patrician) next to the artisan pool (to its right, on the
+     *     artisan's row) when the player holds any, with the available count as
+     *     a number badge inside the figure (and as hover text); no figure / badge
+     *     at 0. Each round a player has 3 Patricians (placed on the Forum and
+     *     recalled in Cleanup); the count is the number the player still holds
+     *     (player.patricians, 3 at setup). The image is colour-specific, so the
+     *     colour -> image name is resolved here (playerBoardName) and the file is
+     *     chosen in CSS via [data-board], like the board art / achievement token.
      *
      * @param {HTMLElement} art the .nr-player-board-art element (positioned
      *   relative, so the children's percentages are relative to the board image)
@@ -1268,6 +1277,29 @@ export class Game {
             badge.textContent = String(buildingBlocks);
             el.appendChild(badge);
             el.title = `${buildingBlocks} ${buildingBlocks === 1 ? 'Building Block' : 'Building Blocks'}`;
+            art.appendChild(el);
+        }
+
+        // --- Patricians: a single figure (img/<colour>-patrician.png, the
+        // player's coloured patrician) next to the artisan pool (to its right,
+        // on the artisan's row) when the player holds any, with the available
+        // count as a number badge inside the figure (no figure / badge at 0).
+        // Each round a player has 3 Patricians (placed on the Forum and recalled
+        // in Cleanup); the count is the number the player still holds
+        // (player.patricians, 3 at setup). The image is colour-specific, so the
+        // colour -> image name is resolved here (playerBoardName, the same map as
+        // the board art / achievement token) and the file is chosen in CSS via
+        // [data-board].
+        const patricians = Number(player.patricians ?? 0);
+        if (patricians > 0) {
+            const el = document.createElement('div');
+            el.className = 'nr-patrician-resource';
+            el.dataset.board = Game.playerBoardName(player.color);
+            const badge = document.createElement('span');
+            badge.className = 'nr-patrician-resource-count';
+            badge.textContent = String(patricians);
+            el.appendChild(badge);
+            el.title = `${patricians} ${patricians === 1 ? 'Patrician' : 'Patricians'}`;
             art.appendChild(el);
         }
     }

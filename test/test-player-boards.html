@@ -60,13 +60,13 @@
 // 0 is the bottom row, 5 the top).
 const PLAYERS = [
     { id: 1, name: 'Player 1', color: '800080', energy: 2, // purple
-      wheat: 3, wood: 1, stone: 5, wine: 0, horse: 2, coins: 4, influence: 5, artisans: 2, achievements: 4, buildingblocks: 20 },
+      wheat: 3, wood: 1, stone: 5, wine: 0, horse: 2, coins: 4, influence: 5, artisans: 2, achievements: 4, buildingblocks: 20, patricians: 3 },
     { id: 2, name: 'Player 2', color: 'ffff00', energy: 2, // yellow
-      wheat: 0, wood: 2, stone: 1, wine: 3, horse: 0, coins: 7, influence: 0, artisans: 0, achievements: 0, buildingblocks: 13 },
+      wheat: 0, wood: 2, stone: 1, wine: 3, horse: 0, coins: 7, influence: 0, artisans: 0, achievements: 0, buildingblocks: 13, patricians: 1 },
     { id: 3, name: 'Player 3', color: 'add8e6', energy: 2, // light blue
-      wheat: 4, wood: 4, stone: 0, wine: 1, horse: 5, coins: 2, influence: 8, artisans: 3, achievements: 2, buildingblocks: 7 },
+      wheat: 4, wood: 4, stone: 0, wine: 1, horse: 5, coins: 2, influence: 8, artisans: 3, achievements: 2, buildingblocks: 7, patricians: 0 },
     { id: 4, name: 'Player 4', color: 'ffc0cb', energy: 2, // pink
-      wheat: 1, wood: 0, stone: 2, wine: 2, horse: 3, coins: 5, influence: 1, artisans: 1, achievements: 6, buildingblocks: 19 },
+      wheat: 1, wood: 0, stone: 2, wine: 2, horse: 3, coins: 5, influence: 1, artisans: 1, achievements: 6, buildingblocks: 19, patricians: 3 },
 ];
 
 // ---- Faithful copies of the Game.js helpers (image path adjusted for test/). ----
@@ -187,6 +187,18 @@ function renderPlayerResources(art, player) {
         badge.textContent = String(buildingBlocks);
         el.appendChild(badge);
         el.title = `${buildingBlocks} ${buildingBlocks === 1 ? 'Building Block' : 'Building Blocks'}`;
+        art.appendChild(el);
+    }
+    const patricians = Number(player.patricians ?? 0);
+    if (patricians > 0) {
+        const el = document.createElement('div');
+        el.className = 'nr-patrician-resource';
+        el.dataset.board = playerBoardName(player.color);
+        const badge = document.createElement('span');
+        badge.className = 'nr-patrician-resource-count';
+        badge.textContent = String(patricians);
+        el.appendChild(badge);
+        el.title = `${patricians} ${patricians === 1 ? 'Patrician' : 'Patricians'}`;
         art.appendChild(el);
     }
 }
