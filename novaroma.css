@@ -213,24 +213,36 @@
     background-color: rgba(120, 200, 255, 0.4);
 }
 
-/* The placed Patrician figure (a small marker on its Forum grid cell).
+/* The placed Patrician figure (a marker on its Forum grid cell).
  *
- * Drawn on the cell the active player chose this turn. The position (left/top)
- * is applied as an INLINE style by Game.js ForumTurn.onEnteringState, which reads
- * it from the backend (ForumTurn::getArgs -> ForumArea::emperorGridPosition).
- * There is no Patrician sprite yet, so the marker is a plain colored disc; the
- * real art is a later step.
+ * Drawn on the cell the player chose this turn. The position (left/top) is
+ * applied as an INLINE style by Game.js ForumTurn.renderPatrician, which reads
+ * it from the backend (ForumTurn::getArgs -> ForumArea::emperorGridPosition) and
+ * sets the element's [data-board] to the placing player's colour (playerBoardName,
+ * the same colour -> image map as the board art and the player-board overlay).
+ *
+ * The figure (img/<colour>-patrician.png, 355x590, taller than wide) is chosen
+ * per colour in CSS via [data-board] (like the player-board resource overlay and
+ * the board art) — the JS only sets the cell and the data-board, the file lives
+ * here so its URL resolves relative to this stylesheet. The square cell plus
+ * background-size: contain keep the figure's aspect ratio and centre it, so the
+ * tall art does not overflow the cell, exactly like the Emperor figure
+ * (.nr-emperor) on the same grid.
  */
 .nr-patrician {
     position: absolute;
-    width: 4.6%;
-    height: 4.6%;
-    border-radius: 50%;
-    background-color: rgba(220, 180, 120, 0.9);
-    border: 1px solid rgba(0, 0, 0, 0.5);
+    width: 5.4%;
+    height: 5.4%;
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
     pointer-events: none;
     z-index: 5;
 }
+.nr-patrician[data-board="purple"] { background-image: url('img/purple-patrician.png'); }
+.nr-patrician[data-board="yellow"] { background-image: url('img/yellow-patrician.png'); }
+.nr-patrician[data-board="blue"]   { background-image: url('img/blue-patrician.png'); }
+.nr-patrician[data-board="pink"]   { background-image: url('img/pink-patrician.png'); }
 
 /* The turn action bar (a horizontal strip of buttons under the board).
  *

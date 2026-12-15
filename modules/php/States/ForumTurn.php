@@ -164,15 +164,14 @@ class ForumTurn extends GameState
         $turn['row_action_status'] = Game::TURN_ACTION_PENDING;
         $this->game->setCurrentTurn($turn);
 
+        // Notify so the front end can render the placed Patrician (coloured) and
+        // the two action buttons the placement unlocked, without a state change
+        // (placePatrician stays in ForumTurn). The payload carries the full turn
+        // view (see turnNotificationData).
         $this->bga->notify->all(
             'patricianPlaced',
             clienttranslate('${player_name} places a Patrician'),
-            [
-                'player_id'   => $activePlayerId,
-                'player_name' => $this->game->getPlayerNameById($activePlayerId),
-                'col'         => $col,
-                'row'         => $row,
-            ]
+            $this->turnNotificationData($activePlayerId)
         );
     }
 
@@ -228,6 +227,15 @@ class ForumTurn extends GameState
             throw new UserException('That action has already been resolved');
         }
         $this->game->forfeitAction($activePlayerId, $actionId);
+
+        // Forfeiting stays in ForumTurn, so notify so the front end can update
+        // the turn (the action's status flips to forfeited, freeing its status
+        // bar button and the End Turn control).
+        $this->bga->notify->all(
+            'actionForfeited',
+            clienttranslate('${player_name} forfeits an action'),
+            $this->turnNotificationData($activePlayerId)
+        );
     }
 
     /**
@@ -248,6 +256,14 @@ class ForumTurn extends GameState
             throw new UserException('You have already claimed an Achievement this turn');
         }
         $this->game->claimAchievement($activePlayerId, $mosaicCell);
+
+        // Claiming an Achievement stays in ForumTurn, so notify so the front end
+        // can update the turn bar (the Claim control becomes disabled).
+        $this->bga->notify->all(
+            'achievementClaimed',
+            clienttranslate('${player_name} claims an Achievement'),
+            $this->turnNotificationData($activePlayerId)
+        );
     }
 
     /**
@@ -338,6 +354,48 @@ class ForumTurn extends GameState
             'row_action_id_str'   => null,
             'row_action_status'   => null,
             'achievement_claimed' => 0,
+        ];
+    }
+
+    /**
+     * The in-progress turn, shaped for the front end as a notification payload —
+     * the same view getArgs returns (the placed Patrician with board coordinates
+     * plus the two unlocked actions and their statuses, and whether an
+     * Achievement was claimed), plus the acting player's name.
+     *
+     * The in-state actions (place / forfeit / claim) stay in ForumTurn, so they
+     * notify the front end with this payload to re-render the turn without a
+     * state transition (BGA does not re-run onEnteringState on a no-op action).
+     *
+     * @param int $playerId the acting player (whose name is attached)
+     * @return array<string, mixed>
+     */
+    private function turnNotificationData(int $playerId): array
+    {
+        $turn = $this->game->getCurrentTurn();
+
+        // The placed Patrician's cell with board coordinates (null before it is
+        // placed), mirroring getArgs.
+        $patrician = null;
+        if (($turn['patrician_col'] ?? null) !== null && ($turn['patrician_row'] ?? null) !== null) {
+            $cell = ForumArea::emperorGridPosition((int)$turn['patrician_col'], (int)$turn['patrician_row']);
+            $patrician = [
+                'col'  => (int)$turn['patrician_col'],
+                'row'  => (int)$turn['patrician_row'],
+                'left' => $cell['x'],
+                'top'  => $cell['y'],
+            ];
+        }
+
+        return [
+            'player_id'          => $playerId,
+            'player_name'        => $this->game->getPlayerNameById($playerId),
+            'patrician'          => $patrician,
+            'colActionId'        => $turn['col_action_id_str'] ?? null,
+            'colActionStatus'    => $turn['col_action_status'] ?? null,
+            'rowActionId'        => $turn['row_action_id_str'] ?? null,
+            'rowActionStatus'    => $turn['row_action_status'] ?? null,
+            'achievementClaimed' => (bool) ($turn['achievement_claimed'] ?? 0),
         ];
     }
 

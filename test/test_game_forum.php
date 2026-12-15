@@ -69,6 +69,11 @@ namespace Bga\GameFramework {
         public static array $emperorPlacement = [];
         /** @var int row count for the `player` table (playerCount) */
         public static int $playerCount = 4;
+        /** @var array<int, array<string,int>> in-memory `player` resources,
+         *  keyed by player_id then by resource suffix (e.g. "patricians"). Empty
+         *  by default, so a resource read returns 0 (the pre-existing behaviour);
+         *  a test sets it before exercising a get/add/set helper. */
+        public static array $playerResources = [];
 
         public function __construct()
         {
@@ -82,6 +87,7 @@ namespace Bga\GameFramework {
             self::$forumAction = [];
             self::$emperorPlacement = [];
             self::$playerCount = 4;
+            self::$playerResources = [];
         }
 
         // ---------------------------------------------------------------------
@@ -116,7 +122,16 @@ namespace Bga\GameFramework {
                 );
                 return;
             }
-            // UPDATE `player` SET `player_coins` = ... (addCoins) is recorded only.
+            // UPDATE `player` SET `player_<resource>` = N WHERE `player_id` = M
+            // (addCoins / addPatricians / setXxx). Apply it to the in-memory
+            // resource store so a following resource read (getPlayerResource)
+            // sees the new value. Queries that match no case are recorded only.
+            if (preg_match('/UPDATE\s+`player`\s+SET\s+`player_(\w+)`\s*=\s*(\d+)\s+WHERE\s+`player_id`\s*=\s*(\d+)/i', $sql, $m)) {
+                $resource = $m[1];
+                $value = (int) $m[2];
+                $playerId = (int) $m[3];
+                self::$playerResources[$playerId][$resource] = $value;
+            }
         }
 
         // ---------------------------------------------------------------------
@@ -125,6 +140,17 @@ namespace Bga\GameFramework {
         public function getCollectionFromDb($sql)
         {
             $sql = (string)$sql;
+
+            // A raw player resource read (getPlayerResource):
+            // SELECT `player_<resource>` AS `value` FROM `player` WHERE
+            // `player_id` = N. Checked BEFORE the generic `FROM `player`` match
+            // below (which answers playerCount's COUNT(*)). Returns the stored
+            // value, or 0 when the player/resource is unset.
+            if (preg_match('/SELECT\s+`player_(\w+)`\s+AS\s+`value`\s+FROM\s+`player`\s+WHERE\s+`player_id`\s*=\s*(\d+)/i', $sql, $m)) {
+                $resource = $m[1];
+                $playerId = (int) $m[2];
+                return [['value' => self::$playerResources[$playerId][$resource] ?? 0]];
+            }
 
             // playerCount: SELECT COUNT(*) AS n FROM `player`
             if (preg_match('/FROM\s+`player`/i', $sql)) {
@@ -596,6 +622,43 @@ namespace {
     // An unknown action id (not on the Forum) throws.
     $g = make_power_game();
     assert_throws(static fn () => $g->actionPower(1, 'action-nonexistent'), 'unknown action id throws', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 7. placePatrician decrements the placing player's Patrician supply
+    //    (the "available patricians" shown on the player board: 3 at setup,
+    //    recalled to 3 in Cleanup each round). addPatricians / setPatricians
+    //    floor at 0 and refresh with a positive delta.
+    // -----------------------------------------------------------------------
+    echo "\n[7] placePatrician decrements the player's Patrician supply\n";
+
+    // Each placement spends one from the placing player's supply (3 -> 2 -> 1 -> 0).
+    $g = make_game();
+    Table::$playerResources = [1 => ['patricians' => 3]];
+    assert_true($g->getPatricians(1) === 3, 'a player starts with 3 Patricians', $failures, $checks);
+    $g->placePatrician(1, 0, 0);
+    assert_true($g->getPatricians(1) === 2, 'placing a Patrician decrements the supply to 2', $failures, $checks);
+    $g->placePatrician(1, 1, 1);
+    assert_true($g->getPatricians(1) === 1, 'a second Patrician decrements the supply to 1', $failures, $checks);
+    $g->placePatrician(1, 2, 2);
+    assert_true($g->getPatricians(1) === 0, 'a third Patrician empties the supply', $failures, $checks);
+
+    // Only the placing player's supply is touched; another player is unchanged.
+    $g = make_game();
+    Table::$playerResources = [1 => ['patricians' => 3], 2 => ['patricians' => 3]];
+    $g->placePatrician(1, 0, 0);
+    assert_true($g->getPatricians(1) === 2, 'the placing player is decremented', $failures, $checks);
+    assert_true($g->getPatricians(2) === 3, 'another player is not decremented', $failures, $checks);
+
+    // The supply is floored at 0 (setPatricians / addPatricians): a delta past
+    // zero stays 0, and a positive delta refreshes it (Cleanup recalls the
+    // Patricians back to 3).
+    $g = make_game();
+    Table::$playerResources = [1 => ['patricians' => 0]];
+    $g->placePatrician(1, 0, 0);
+    assert_true($g->getPatricians(1) === 0, 'the supply cannot go below 0', $failures, $checks);
+    $g->addPatricians(1, 3);
+    assert_true($g->getPatricians(1) === 3, 'addPatricians refreshes the supply (Cleanup recall)', $failures, $checks);
+    assert_true($g->setPatricians(1, -5) === 0, 'setPatricians floors a negative value at 0', $failures, $checks);
 
     // -----------------------------------------------------------------------
     // Summary

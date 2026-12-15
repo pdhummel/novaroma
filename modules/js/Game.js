@@ -242,6 +242,24 @@ class EmperorPhase {
  */
 
 /**
+ * The payload of an in-state ForumTurn action notification (place / forfeit /
+ * claim), as sent by ForumTurn::turnNotificationData. It is the turn view the
+ * front end renders (the placed Patrician with board coords, the two unlocked
+ * actions and their statuses, and whether an Achievement was claimed), plus the
+ * acting player's id/name.
+ *
+ * @typedef {Object} ForumTurnNotification
+ * @property {number}        player_id          the acting player's id
+ * @property {string}        player_name        the acting player's name
+ * @property {{col:number,row:number,left:number,top:number}|null} patrician the placed Patrician with board coords (null before placement)
+ * @property {string|null}   colActionId        the column action's id (null before placement)
+ * @property {number|null}   colActionStatus    0 pending, 1 performed, 2 forfeited
+ * @property {string|null}   rowActionId        the row action's id (null before placement)
+ * @property {number|null}   rowActionStatus    0 pending, 1 performed, 2 forfeited
+ * @property {boolean}       achievementClaimed whether an Achievement was claimed this turn
+ */
+
+/**
  * ForumTurn: one player's turn in the Forum Phase.
  *
  * The active player places a Patrician on an unoccupied Forum cell (clicking a
@@ -276,6 +294,25 @@ class ForumTurn {
      * @param {boolean} isCurrentPlayerActive
      */
     onEnteringState(args, isCurrentPlayerActive) {
+        this.renderTurn(args, isCurrentPlayerActive);
+    }
+
+    /**
+     * Render the whole turn UI (idempotent): clear any previous turn elements,
+     * set the status-bar title, then draw the clickable grid (before the
+     * Patrician is placed), the placed Patrician, the in-game turn bar (Forfeit /
+     * Claim Achievement / End Turn), and the two action buttons in the top status
+     * bar.
+     *
+     * Called by the framework on state entry, and (via
+     * Game#renderTurnFromNotification) by the in-state action notifications
+     * (place / forfeit / claim), which do not change the state and so do not
+     * re-run onEnteringState.
+     *
+     * @param {ForumTurnArgs} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    renderTurn(args, isCurrentPlayerActive) {
         // Idempotent re-render (in-state actions and action sub-states re-enter
         // this state without going through onLeavingState).
         this.clearElements();
@@ -289,6 +326,7 @@ class ForumTurn {
         this.renderGrid(args, isCurrentPlayerActive);
         this.renderPatrician(args);
         this.renderActionBar(args, isCurrentPlayerActive);
+        this.renderActionButtons(args, isCurrentPlayerActive);
     }
 
     /**
@@ -346,8 +384,12 @@ class ForumTurn {
 
     /**
      * Render the placed Patrician marker on its Forum grid cell (all players see
-     * it; only the active player's turn draws it here, but it is harmless for
-     * spectators since it reflects the backend's placed Patrician).
+     * it; it reflects the backend's placed Patrician, so spectators see it too).
+     *
+     * The marker uses the placing player's coloured figure
+     * (img/<colour>-patrician.png), resolved the same way as the player-board
+     * resource overlay (playerBoardName from the player's colour); the image is
+     * chosen in CSS via the element's [data-board] attribute.
      *
      * @param {ForumTurnArgs} args
      */
@@ -360,6 +402,12 @@ class ForumTurn {
         const el = document.createElement('div');
         el.className = 'nr-patrician';
         el.title = _('Patrician');
+        // The placed Patrician uses the player's coloured figure
+        // (img/<colour>-patrician.png), like the player-board resource overlay.
+        const color = this.playerColor(args.playerId);
+        if (color != null) {
+            el.dataset.board = Game.playerBoardName(color);
+        }
         el.style.left = `${args.patrician.left}%`;
         el.style.top = `${args.patrician.top}%`;
 
@@ -368,11 +416,35 @@ class ForumTurn {
     }
 
     /**
-     * Render the turn action bar: the two unlocked actions (Perform / Forfeit
-     * each, or a "(performed)"/"(forfeited)" label once resolved), plus Claim
-     * Achievement (once per turn) and End Turn (enabled only when both actions
-     * are resolved). Shown only to the active player, after the Patrician is
-     * placed.
+     * The colour (6-digit hex, optional leading '#') of a player from the loaded
+     * gamedatas, or null if the player is unknown (e.g. gamedatas not loaded).
+     *
+     * @param {number} playerId
+     * @returns {string|null}
+     */
+    playerColor(playerId) {
+        const players = this.game.gamedatas && this.game.gamedatas.players;
+        if (!players) {
+            return null;
+        }
+        for (const id of Object.keys(players)) {
+            if (Number(id) === Number(playerId)) {
+                return players[id].color;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Render the in-game turn bar: the two unlocked actions (a "Forfeit" button
+     * each while pending, or a "(performed)"/"(forfeited)" label once resolved),
+     * plus Claim Achievement (once per turn) and End Turn (enabled only when both
+     * actions are resolved). Shown only to the active player, after the Patrician
+     * is placed.
+     *
+     * The two "Perform" buttons live in the top status bar (see
+     * renderActionButtons), not here — this bar is for the turn-level controls
+     * (forfeit / claim / end) and the per-action progress.
      *
      * @param {ForumTurnArgs} args
      * @param {boolean} isCurrentPlayerActive
@@ -425,8 +497,10 @@ class ForumTurn {
     }
 
     /**
-     * Append one action's group (its name plus Perform/Forfeit buttons, or a
-     * "(performed)"/"(forfeited)" label once resolved) to the action bar.
+     * Append one action's group (its name plus a "Forfeit" button while pending,
+     * or a "(performed)"/"(forfeited)" label once resolved) to the action bar.
+     * The "Perform" control is in the top status bar (renderActionButtons), so a
+     * pending action shows only its Forfeit button here.
      *
      * @param {HTMLElement} bar the action bar container
      * @param {string|null} actionId the action id (e.g. "action-trade"); skip if null
@@ -456,12 +530,7 @@ class ForumTurn {
             done.textContent = _('(forfeited)');
             group.appendChild(done);
         } else {
-            // Pending: offer Perform and Forfeit.
-            const performBtn = document.createElement('button');
-            performBtn.textContent = _('Perform');
-            performBtn.addEventListener('click', () => this.onPerformAction(actionId));
-            group.appendChild(performBtn);
-
+            // Pending: offer Forfeit (Perform is in the top status bar).
             const forfeitBtn = document.createElement('button');
             forfeitBtn.textContent = _('Forfeit');
             forfeitBtn.addEventListener('click', () => this.onForfeitAction(actionId));
@@ -469,6 +538,58 @@ class ForumTurn {
         }
 
         bar.appendChild(group);
+    }
+
+    /**
+     * Render the two action buttons in the top BGA status bar (the banner): one
+     * per unlocked action that is still pending, each performing that action on
+     * click (actPerformAction). A resolved action (performed or forfeited) shows
+     * no button here — its status is reflected in the in-game turn bar.
+     *
+     * Only the active player, after the Patrician is placed, gets the buttons.
+     * BGA clears the status-bar buttons automatically on a state transition, but
+     * an in-state action (place / forfeit / claim) re-renders here without a
+     * transition, so we clear them first to avoid stacking duplicates. The
+     * buttons persist across the turn: each re-render (onEnteringState on a
+     * perform, or the notification handlers on place / forfeit / claim) re-adds
+     * the still-pending ones, until both actions are resolved.
+     *
+     * @param {ForumTurnArgs} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    renderActionButtons(args, isCurrentPlayerActive) {
+        if (!isCurrentPlayerActive) {
+            return;
+        }
+        if (args.patricianCol == null) {
+            // No Patrician yet; there are no actions to perform.
+            return;
+        }
+
+        // Clear any buttons from a previous render (see the method's note on
+        // BGA's auto-clear on state transition vs. the in-state re-renders).
+        this.bga.statusBar.removeActionButtons();
+        this.addPerformButton(args.colActionId, args.colActionStatus);
+        this.addPerformButton(args.rowActionId, args.rowActionStatus);
+    }
+
+    /**
+     * Add a single "Perform <action>" button to the top status bar for one
+     * still-pending unlocked action. A resolved action (status performed or
+     * forfeited) adds nothing.
+     *
+     * @param {string|null} actionId the action id (e.g. "action-trade"); skip if null
+     * @param {number|null} status 0 pending, 1 performed, 2 forfeited
+     */
+    addPerformButton(actionId, status) {
+        // Only a still-pending action gets a button.
+        if (actionId == null || status !== 0) {
+            return;
+        }
+        this.bga.statusBar.addActionButton(
+            ForumTurn.actionLabel(actionId),
+            () => this.onPerformAction(actionId)
+        );
     }
 
     /**
@@ -1397,5 +1518,72 @@ export class Game {
                 false
             );
         }
+    }
+
+    /**
+     * Handle the "patricianPlaced" notification: re-render the turn after a
+     * Patrician is placed. Placing a Patrician stays in ForumTurn (no state
+     * change), so the framework does not re-run onEnteringState; this draws the
+     * placed (coloured) Patrician and, for the active player, the two action
+     * buttons in the top status bar plus the turn bar.
+     *
+     * @param {ForumTurnNotification} args
+     */
+    async notif_patricianPlaced(args) {
+        this.renderTurnFromNotification(args);
+    }
+
+    /**
+     * Handle the "actionForfeited" notification: re-render the turn after an
+     * action is forfeited (forfeiting stays in ForumTurn). The forfeited
+     * action's status-bar button disappears and the turn bar shows its
+     * "(forfeited)" label (and may enable End Turn).
+     *
+     * @param {ForumTurnNotification} args
+     */
+    async notif_actionForfeited(args) {
+        this.renderTurnFromNotification(args);
+    }
+
+    /**
+     * Handle the "achievementClaimed" notification: re-render the turn after an
+     * Achievement is claimed (claiming stays in ForumTurn). The turn bar's Claim
+     * control becomes disabled.
+     *
+     * @param {ForumTurnNotification} args
+     */
+    async notif_achievementClaimed(args) {
+        this.renderTurnFromNotification(args);
+    }
+
+    /**
+     * Re-render the ForumTurn UI from an in-state action's notification payload
+     * (place / forfeit / claim). The payload is the turn view (see
+     * ForumTurn::turnNotificationData); we rebuild the ForumTurnArgs the render
+     * methods expect and hand it to ForumTurn#renderTurn. The unoccupied cells
+     * are not re-drawn: after the Patrician is placed there are none to show, and
+     * the only time cells are drawn (before placement) is the placement itself,
+     * which is not in-state.
+     *
+     * @param {ForumTurnNotification} args
+     */
+    renderTurnFromNotification(args) {
+        // The viewer is the active player only when they are the one whose turn
+        // this is (the placing / acting player).
+        const isActive = Number(this.gamedatas && this.gamedatas.me) === Number(args.player_id);
+        const patrician = args.patrician || null;
+        const turnArgs = {
+            playerId: args.player_id,
+            patricianCol: patrician ? patrician.col : null,
+            patricianRow: patrician ? patrician.row : null,
+            patrician: patrician,
+            colActionId: args.colActionId,
+            colActionStatus: args.colActionStatus,
+            rowActionId: args.rowActionId,
+            rowActionStatus: args.rowActionStatus,
+            achievementClaimed: args.achievementClaimed,
+            unoccupiedCells: [],
+        };
+        this.forumTurn.renderTurn(turnArgs, isActive);
     }
 }

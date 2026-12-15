@@ -692,6 +692,10 @@ class Game extends \Bga\GameFramework\Table
     /**
      * Record a Patrician placement on the Forum for the current round.
      *
+     * Inserts a `forum_placement` row (kind = patrician) and decrements the
+     * player's Patrician supply by one (the token is now on the Forum until it is
+     * recalled in Cleanup).
+     *
      * @param int $playerId the placing player
      * @param int $col      Forum grid column 0-3 (ForumArea::EMPEROR_GRID_SIDE)
      * @param int $row      Forum grid row 0-3
@@ -724,6 +728,10 @@ class Game extends \Bga\GameFramework\Table
                 $placedOrder
             )
         );
+
+        // Placing a Patrician on the Forum spends one from the player's personal
+        // supply (3 at setup, recalled to 3 in Cleanup at the end of the round).
+        $this->addPatricians($playerId, -1);
     }
 
     /**
@@ -1362,6 +1370,51 @@ class Game extends \Bga\GameFramework\Table
     public function addLegionnaires(int $playerId, int $delta): int
     {
         return $this->setLegionnaires($playerId, $this->getLegionnaires($playerId) + $delta);
+    }
+
+    /**
+     * Read a player's Patrician tokens still in supply (uncapped; 3 at setup,
+     * placed on the Forum one per turn and recalled in Cleanup each round, so the
+     * count returns to 3 at the start of every round).
+     *
+     * @param int $playerId
+     * @return int
+     */
+    public function getPatricians(int $playerId): int
+    {
+        return (int) $this->getPlayerResource($playerId, 'patricians');
+    }
+
+    /**
+     * Set a player's Patrician tokens still in supply. Like coins and building
+     * blocks the count is not capped, but a negative value is floored at 0 (you
+     * cannot hold fewer than zero Patricians).
+     *
+     * @param int $playerId
+     * @param int $value the requested count (may be negative; it is floored at 0)
+     * @return int the count actually stored
+     */
+    public function setPatricians(int $playerId, int $value): int
+    {
+        $count = max(0, $value);
+        static::DbQuery(
+            "UPDATE `player` SET `player_patricians` = " . (int) $count .
+            " WHERE `player_id` = " . (int) $playerId
+        );
+        return $count;
+    }
+
+    /**
+     * Change a player's Patrician tokens still in supply by $delta (positive to
+     * gain/refresh, negative to place one on the Forum), floored at 0.
+     *
+     * @param int $playerId
+     * @param int $delta the change (e.g. +3 to refresh in Cleanup, -1 to place one)
+     * @return int the count actually stored
+     */
+    public function addPatricians(int $playerId, int $delta): int
+    {
+        return $this->setPatricians($playerId, $this->getPatricians($playerId) + $delta);
     }
 
     // -------------------------------------------------------------------------
