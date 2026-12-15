@@ -793,6 +793,151 @@ class Game extends \Bga\GameFramework\Table
         return $row === null ? null : (string) $row['action_id_str'];
     }
 
+    /**
+     * The action id occupying a Forum slot, given the action id — the inverse of
+     * getActionIdForSlot. Used to resolve which line (column or row) an action
+     * governs, for the power calculation (actionPower).
+     *
+     * @param string $actionId the action id, e.g. "action-trade"
+     * @return int|null the slot (0-7), or null if the action is not on the Forum
+     */
+    public function getSlotForAction(string $actionId): ?int
+    {
+        $rows = $this->getCollectionFromDb(
+            sprintf(
+                "SELECT `slot_id` FROM `forum_action` WHERE `action_id_str` = '%s' LIMIT 1",
+                addslashes($actionId)
+            )
+        );
+        $row = $this->firstRow($rows);
+        return $row === null ? null : (int) $row['slot_id'];
+    }
+
+    /**
+     * The two actions a Patrician placed at (col, row) unlocks on the Forum
+     * (rulebook p.7: "actions at the end of that row and column"; docs §5):
+     *
+     *   - the column action = the action tile in slot `col` (the top row, slots
+     *     0-3) — it governs column `col`;
+     *   - the row action    = the action tile in slot `4 + row` (the right
+     *     column, slots 4-7) — it governs row `row`.
+     *
+     * This is the single source of truth for that mapping; the Forum turn
+     * (ForumTurn::actPlacePatrician) records the result in the turn. The action
+     * ids come from the shuffled `forum_action` table (getActionIdForSlot), so a
+     * slot that is somehow unfilled yields null (defensive; all slots are filled
+     * at setup).
+     *
+     * @param int $col Forum grid column 0-3 (the column action's slot)
+     * @param int $row Forum grid row 0-3 (the row action is at slot 4 + row)
+     * @return array{colActionId: string|null, rowActionId: string|null} the two
+     *   unlocked action ids
+     */
+    public function actionsForPatrician(int $col, int $row): array
+    {
+        return [
+            'colActionId' => $this->getActionIdForSlot($col),
+            'rowActionId' => $this->getActionIdForSlot(ForumArea::SPRITE_COLS + $row),
+        ];
+    }
+
+    /**
+     * The power of an action for a player, given the current Forum (rulebook p.7;
+     * docs §5 "Power calculation"). An action governs exactly one line — the
+     * column or row whose end it sits on, resolved from its slot — and its power
+     * is:
+     *
+     *   power = min(3,
+     *       (this player's Patricians in that line this round)
+     *     + (the Emperor token in that line this round ? 1 : 0)
+     *   )
+     *
+     * - The cap of 3 (excess wasted) and the "+1 if the Emperor is in the line"
+     *   come from p.7; active-Follower power bonuses are added later by the
+     *   action sub-states (a Follower lives on the player board, not the Forum,
+     *   so it is not part of the Forum-area state here).
+     * - Only Patricians (kind = 1) count toward the power; Legionnaires
+     *   (kind = 2, 2P/Solo) block a cell but give no power.
+     * - The line comes from the action's slot (top row 0-3 -> a column action on
+     *   that column; right column 4-7 -> a row action on row slot-4), and the
+     *   placements from `forum_placement` / `emperor_placement` for the current
+     *   round.
+     *
+     * @param int    $playerId the player whose power is computed
+     * @param string $actionId the action id, e.g. "action-trade"
+     * @return int the power, 0..3 (0 when the line is empty and the Emperor is
+     *   not in it; at least 1 when the player has a Patrician in the line)
+     * @throws \RuntimeException if the action id is not on the Forum
+     */
+    public function actionPower(int $playerId, string $actionId): int
+    {
+        $slot = $this->getSlotForAction($actionId);
+        if ($slot === null) {
+            throw new \RuntimeException("Unknown Forum action: $actionId");
+        }
+        // A slot in the top row (0..SPRITE_COLS-1) is a column action governing
+        // that column; a slot in the right column (SPRITE_COLS..) is a row action
+        // governing row slot - SPRITE_COLS.
+        $column = $slot < ForumArea::SPRITE_COLS;
+        $index = $column ? $slot : $slot - ForumArea::SPRITE_COLS;
+        $round = $this->getRound();
+
+        $power = $this->patricianCountInLine($playerId, $round, $column, $index);
+        if ($this->emperorInLine($round, $column, $index)) {
+            $power++;
+        }
+        return min(3, $power);
+    }
+
+    /**
+     * The number of a player's Patricians (kind = 1) in a Forum line this round.
+     * A column line counts Patricians with `col = $index`; a row line counts
+     * `row = $index`. Legionnaires (kind = 2) are excluded — they give no power.
+     *
+     * @param int  $playerId the player whose Patricians are counted
+     * @param int  $round    the round the placements belong to
+     * @param bool $column   true for a column line, false for a row line
+     * @param int  $index    the line index (0-3): the column or the row
+     * @return int the count of the player's Patricians in that line
+     */
+    private function patricianCountInLine(int $playerId, int $round, bool $column, int $index): int
+    {
+        $cell = $column ? 'col' : 'row';
+        $rows = $this->getCollectionFromDb(
+            "SELECT COUNT(*) AS n FROM `forum_placement` " .
+            "WHERE `round` = " . (int) $round .
+            " AND `player_id` = " . (int) $playerId .
+            " AND `kind` = 1" .
+            " AND `$cell` = " . (int) $index
+        );
+        $row = $this->firstRow($rows);
+        return $row === null ? 0 : (int) ($row['n'] ?? 0);
+    }
+
+    /**
+     * Whether the Emperor token sits in a Forum line this round (the +1 power
+     * bonus, p.7). The Emperor occupies one cell of the 4x4 grid
+     * (emperor_placement); it is "in a line" if that line is the column of that
+     * cell (`grid_x`) or the row of that cell (`grid_y`). False when no Emperor
+     * has been placed this round.
+     *
+     * @param int  $round  the round the placement belongs to
+     * @param bool $column true for a column line, false for a row line
+     * @param int  $index  the line index (0-3): the column or the row
+     * @return bool
+     */
+    private function emperorInLine(int $round, bool $column, int $index): bool
+    {
+        $cell = $column ? 'grid_x' : 'grid_y';
+        $rows = $this->getCollectionFromDb(
+            "SELECT `id` FROM `emperor_placement` " .
+            "WHERE `round` = " . (int) $round .
+            " AND `$cell` = " . (int) $index .
+            " LIMIT 1"
+        );
+        return $this->firstRow($rows) !== null;
+    }
+
     // -------------------------------------------------------------------------
     // In-progress turn helpers (skeleton). The current turn's progress lives in
     // the "current_turn" global (a JSON blob) so it survives the trip through the

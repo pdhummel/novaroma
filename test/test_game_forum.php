@@ -131,14 +131,31 @@ namespace Bga\GameFramework {
                 return [['n' => self::$playerCount]];
             }
 
-            // countPatriciansThisRound: SELECT COUNT(*) AS n FROM `forum_placement` ...
+            // COUNT(*) AS n FROM `forum_placement` — countPatriciansThisRound
+            // (every Patrician this round) OR patricianCountInLine (one player's
+            // Patricians in a single column/row). Apply the player_id / col / row
+            // filters only when the query carries them (countPatriciansThisRound
+            // carries none, so it counts every Patrician in the round).
             if (preg_match('/COUNT\(\*\)\s+AS\s+n\s+FROM\s+`forum_placement`/i', $sql)) {
                 $round = self::intFrom($sql, '`round`\s*=\s*(\d+)');
+                $player = self::intOrNullFrom($sql, '`player_id`\s*=\s*(\d+)');
+                $col = self::intOrNullFrom($sql, '`col`\s*=\s*(\d+)');
+                $row = self::intOrNullFrom($sql, '`row`\s*=\s*(\d+)');
                 $n = 0;
                 foreach (self::$forumPlacement as $r) {
-                    if ($r['round'] === $round && $r['kind'] === 1) {
-                        $n++;
+                    if ($r['round'] !== $round || $r['kind'] !== 1) {
+                        continue;
                     }
+                    if ($player !== null && $r['player_id'] !== $player) {
+                        continue;
+                    }
+                    if ($col !== null && $r['col'] !== $col) {
+                        continue;
+                    }
+                    if ($row !== null && $r['row'] !== $row) {
+                        continue;
+                    }
+                    $n++;
                 }
                 return [['n' => $n]];
             }
@@ -156,24 +173,44 @@ namespace Bga\GameFramework {
                 return [];
             }
 
-            // isCellOccupied (Emperor): SELECT `id` FROM `emperor_placement` WHERE round=X grid_x=Y grid_y=Z
+            // Emperor queries: isCellOccupied (grid_x AND grid_y both present)
+            // OR emperorInLine (only grid_x OR only grid_y present). Filter on
+            // whichever cell the query carries; absent cells are left unfiltered.
             if (preg_match('/FROM\s+`emperor_placement`/i', $sql)) {
                 $round = self::intFrom($sql, '`round`\s*=\s*(\d+)');
-                $col = self::intFrom($sql, '`grid_x`\s*=\s*(\d+)');
-                $row = self::intFrom($sql, '`grid_y`\s*=\s*(\d+)');
+                $gx = self::intOrNullFrom($sql, '`grid_x`\s*=\s*(\d+)');
+                $gy = self::intOrNullFrom($sql, '`grid_y`\s*=\s*(\d+)');
                 foreach (self::$emperorPlacement as $r) {
-                    if ($r['round'] === $round && $r['grid_x'] === $col && $r['grid_y'] === $row) {
-                        return [['id' => 1]];
+                    if ($r['round'] !== $round) {
+                        continue;
                     }
+                    if ($gx !== null && $r['grid_x'] !== $gx) {
+                        continue;
+                    }
+                    if ($gy !== null && $r['grid_y'] !== $gy) {
+                        continue;
+                    }
+                    return [['id' => 1]];
                 }
                 return [];
             }
 
-            // getActionIdForSlot: SELECT `action_id_str` FROM `forum_action` WHERE slot_id = X
+            // forum_action: getActionIdForSlot (slot_id -> action_id_str) OR
+            // getSlotForAction (action_id_str -> slot_id). Dispatch on which
+            // filter the query carries.
             if (preg_match('/FROM\s+`forum_action`/i', $sql)) {
-                $slot = self::intFrom($sql, '`slot_id`\s*=\s*(\d+)');
-                $id = self::$forumAction[$slot] ?? null;
-                return $id === null ? [] : [['action_id_str' => $id]];
+                $slot = self::intOrNullFrom($sql, '`slot_id`\s*=\s*(\d+)');
+                if ($slot !== null) {
+                    $id = self::$forumAction[$slot] ?? null;
+                    return $id === null ? [] : [['action_id_str' => $id]];
+                }
+                $actionId = self::stringFrom($sql, "`action_id_str`\s*=\s*'([^']*)'");
+                foreach (self::$forumAction as $s => $a) {
+                    if ($a === $actionId) {
+                        return [['slot_id' => (int) $s]];
+                    }
+                }
+                return [];
             }
 
             return [];
@@ -186,6 +223,26 @@ namespace Bga\GameFramework {
                 return (int)$m[1];
             }
             return 0;
+        }
+
+        /** Extract the first integer captured by $pattern from $sql, or null if
+         *  the pattern is absent (so an optional filter can be skipped). */
+        private static function intOrNullFrom(string $sql, string $pattern): ?int
+        {
+            if (preg_match('/' . $pattern . '/', $sql, $m)) {
+                return (int)$m[1];
+            }
+            return null;
+        }
+
+        /** Extract the first string captured by $pattern from $sql, or null if
+         *  the pattern is absent. */
+        private static function stringFrom(string $sql, string $pattern): ?string
+        {
+            if (preg_match('/' . $pattern . '/', $sql, $m)) {
+                return (string)$m[1];
+            }
+            return null;
         }
     }
 }
@@ -229,6 +286,32 @@ namespace {
         $ref = new ReflectionClass(Game::class);
         $game = $ref->newInstanceWithoutConstructor();
         $game->bga = new BgaStub();
+        return $game;
+    }
+
+    /**
+     * The canonical (unshuffled) Forum layout: slot => action id, matching
+     * ForumArea::TILES reading order. Used by the action/power tests so the
+     * slot -> action -> line mapping is known and stable.
+     *
+     * @return array<int, string>
+     */
+    function canonicalForum(): array
+    {
+        return [
+            0 => 'action-recruit',   1 => 'action-build',     2 => 'action-produce', 3 => 'action-sail',
+            4 => 'action-race',      5 => 'action-petition',  6 => 'action-trade',   7 => 'action-upgrade',
+        ];
+    }
+
+    /**
+     * Build a Game with a fresh in-memory store AND the canonical Forum layout
+     * installed, so the action/power tests can resolve slots to actions.
+     */
+    function make_power_game(): Game
+    {
+        $game = make_game();
+        Table::$forumAction = canonicalForum();
         return $game;
     }
 
@@ -384,6 +467,135 @@ namespace {
     $g->placePatrician(1, 0, 0);
     $g->resetForumPlacements();
     assert_true($g->isCellOccupied(2, 0, 0) === false, 'resetForumPlacements only clears the current round', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 4. The two actions a Patrician unlocks (actionsForPatrician).
+    // -----------------------------------------------------------------------
+    echo "\n[4] actionsForPatrician — the two actions a Patrician unlocks\n";
+
+    $g = make_power_game();
+
+    // A Patrician at (col, row) unlocks the column action (slot col, the top
+    // row) and the row action (slot 4 + row, the right column).
+    $actions = $g->actionsForPatrician(0, 2);
+    assert_true($actions['colActionId'] === 'action-recruit', 'column action = slot 0 (top of column 0)', $failures, $checks);
+    assert_true($actions['rowActionId'] === 'action-trade', 'row action = slot 4 + 2 = slot 6 (right of row 2)', $failures, $checks);
+
+    $actions = $g->actionsForPatrician(3, 3);
+    assert_true($actions['colActionId'] === 'action-sail', 'column action = slot 3 (top of column 3)', $failures, $checks);
+    assert_true($actions['rowActionId'] === 'action-upgrade', 'row action = slot 4 + 3 = slot 7 (right of row 3)', $failures, $checks);
+
+    // The result is deterministic and reads only the forum_action layout (the
+    // placement store is irrelevant here), and each slot maps to its own action.
+    $actions = $g->actionsForPatrician(1, 0);
+    assert_true($actions['colActionId'] === 'action-build' && $actions['rowActionId'] === 'action-race', 'each slot maps to its own action', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 5. getSlotForAction — the inverse of getActionIdForSlot.
+    // -----------------------------------------------------------------------
+    echo "\n[5] getSlotForAction — the inverse of getActionIdForSlot\n";
+
+    $g = make_power_game();
+    assert_true($g->getSlotForAction('action-recruit') === 0, 'getSlotForAction maps recruit -> slot 0', $failures, $checks);
+    assert_true($g->getSlotForAction('action-sail') === 3, 'getSlotForAction maps sail -> slot 3 (last column action)', $failures, $checks);
+    assert_true($g->getSlotForAction('action-race') === 4, 'getSlotForAction maps race -> slot 4 (first row action)', $failures, $checks);
+    assert_true($g->getSlotForAction('action-upgrade') === 7, 'getSlotForAction maps upgrade -> slot 7 (last row action)', $failures, $checks);
+    assert_true($g->getSlotForAction('action-nonexistent') === null, 'getSlotForAction is null for an unknown action', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 6. actionPower — the power of an action (rulebook p.7 / docs §5).
+    //    The user's five worked examples plus edge cases: the cap at 3, line
+    //    selection, exclusion of Legionnaires and other players' Patricians, the
+    //    Emperor-in-a-line bonus, and the unknown-action error.
+    // -----------------------------------------------------------------------
+    echo "\n[6] actionPower — power of an action for a player\n";
+
+    // Example 1: a Patrician in column 0, no other Patrician in column 0, no
+    // Emperor in column 0 -> power 1. The column action is slot 0 (recruit).
+    $g = make_power_game();
+    $g->placePatrician(1, 0, 0);
+    assert_true($g->actionPower(1, 'action-recruit') === 1, 'col 0: 1 Patrician, no Emperor -> power 1', $failures, $checks);
+
+    // Example 2: a Patrician in column 0, the Emperor in column 0 -> power 2
+    // (the Patrician at (0,0) and the Emperor at (0,1) are distinct cells).
+    $g = make_power_game();
+    $g->placePatrician(1, 0, 0);
+    Table::$emperorPlacement = [['round' => 1, 'grid_x' => 0, 'grid_y' => 1]];
+    assert_true($g->actionPower(1, 'action-recruit') === 2, 'col 0: 1 Patrician + Emperor in column -> power 2', $failures, $checks);
+
+    // Example 3: a Patrician in column 0, no Emperor, a second Patrician in
+    // column 0 -> power 2.
+    $g = make_power_game();
+    $g->placePatrician(1, 0, 0);
+    $g->placePatrician(1, 0, 1);
+    assert_true($g->actionPower(1, 'action-recruit') === 2, 'col 0: 2 Patricians, no Emperor -> power 2', $failures, $checks);
+
+    // Example 4: a Patrician in column 0, the Emperor in column 0, and a second
+    // Patrician in column 0 -> power 3.
+    $g = make_power_game();
+    $g->placePatrician(1, 0, 0);
+    $g->placePatrician(1, 0, 2);
+    Table::$emperorPlacement = [['round' => 1, 'grid_x' => 0, 'grid_y' => 1]];
+    assert_true($g->actionPower(1, 'action-recruit') === 3, 'col 0: 2 Patricians + Emperor -> power 3', $failures, $checks);
+
+    // Example 5: a Patrician in the last row (row 3), the Emperor in row 3, and
+    // two more Patricians in row 3 -> 4, capped to power 3. The row action is
+    // slot 4 + 3 = slot 7 (upgrade).
+    $g = make_power_game();
+    $g->placePatrician(1, 0, 3);
+    $g->placePatrician(1, 1, 3);
+    $g->placePatrician(1, 2, 3);
+    Table::$emperorPlacement = [['round' => 1, 'grid_x' => 3, 'grid_y' => 3]];
+    assert_true($g->actionPower(1, 'action-upgrade') === 3, 'row 3: 3 Patricians + Emperor -> power 3 (capped from 4)', $failures, $checks);
+
+    // The cap is only at 3: without the Emperor the same full row is power 3,
+    // not 4 (guards against a missing min()).
+    $g = make_power_game();
+    $g->placePatrician(1, 0, 3);
+    $g->placePatrician(1, 1, 3);
+    $g->placePatrician(1, 2, 3);
+    assert_true($g->actionPower(1, 'action-upgrade') === 3, 'row 3: 3 Patricians, no Emperor -> power 3 (cap at 3)', $failures, $checks);
+
+    // Line selection: a Patrician at (0,1) feeds its column action (slot 0) but
+    // not the row action of row 0 (slot 4 = race) — the row action counts only
+    // Patricians in row 0, of which there are none here.
+    $g = make_power_game();
+    $g->placePatrician(1, 0, 1);
+    assert_true($g->actionPower(1, 'action-recruit') === 1, 'column action counts Patricians in the column', $failures, $checks);
+    assert_true($g->actionPower(1, 'action-race') === 0, 'row action (row 0) ignores a Patrician in row 1', $failures, $checks);
+
+    // Another player's Patricians do not count toward this player's power, but
+    // do count toward their own.
+    $g = make_power_game();
+    $g->placePatrician(1, 0, 0);
+    $g->placePatrician(2, 0, 1);
+    assert_true($g->actionPower(1, 'action-recruit') === 1, "player 1's power ignores player 2's Patrician", $failures, $checks);
+    assert_true($g->actionPower(2, 'action-recruit') === 1, "player 2's power counts player 2's own Patrician", $failures, $checks);
+
+    // Legionnaires (kind = 2) block a cell but give no power.
+    $g = make_power_game();
+    $g->placePatrician(1, 0, 0);
+    Table::$forumPlacement[] = ['round' => 1, 'player_id' => 2, 'col' => 0, 'row' => 1, 'kind' => 2, 'placed_order' => 1];
+    assert_true($g->actionPower(1, 'action-recruit') === 1, 'a Legionnaire in the column does not add power', $failures, $checks);
+
+    // The Emperor adds +1 only to the line it sits in: a Patrician AND the
+    // Emperor in column 1 -> power 2; the same Emperor (row 0) does not add to a
+    // row-1 action; an Emperor with no Patrician in its line still gives power 1.
+    $g = make_power_game();
+    $g->placePatrician(1, 1, 1);                                  // column 1, row 1
+    Table::$emperorPlacement = [['round' => 1, 'grid_x' => 1, 'grid_y' => 0]]; // column 1, row 0
+    assert_true($g->actionPower(1, 'action-build') === 2, 'Patrician + Emperor in column 1 -> power 2', $failures, $checks);
+    assert_true($g->actionPower(1, 'action-petition') === 1, 'Emperor in row 0 does not add to the row-1 action (power 1)', $failures, $checks);
+    assert_true($g->actionPower(1, 'action-race') === 1, 'Emperor alone in row 0 -> power 1 (no Patrician in row 0)', $failures, $checks);
+
+    // No Emperor placed this round: no bonus.
+    $g = make_power_game();
+    $g->placePatrician(1, 0, 0);
+    assert_true($g->actionPower(1, 'action-recruit') === 1, 'no Emperor this round -> no Emperor bonus', $failures, $checks);
+
+    // An unknown action id (not on the Forum) throws.
+    $g = make_power_game();
+    assert_throws(static fn () => $g->actionPower(1, 'action-nonexistent'), 'unknown action id throws', $failures, $checks);
 
     // -----------------------------------------------------------------------
     // Summary

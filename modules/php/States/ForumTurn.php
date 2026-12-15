@@ -149,10 +149,12 @@ class ForumTurn extends GameState
 
         // Record the placement (validates range + occupancy) and compute the two
         // actions it unlocks: the column action (slot `col`, top row) and the row
-        // action (slot `4 + row`, right column). See ForumArea.
+        // action (slot `4 + row`, right column). The mapping is owned by Game
+        // (actionsForPatrician) so this is the single source of truth.
         $this->game->placePatrician($activePlayerId, $col, $row);
-        $colActionId = $this->game->getActionIdForSlot($col);
-        $rowActionId = $this->game->getActionIdForSlot(ForumArea::SPRITE_COLS + $row);
+        $actions = $this->game->actionsForPatrician($col, $row);
+        $colActionId = $actions['colActionId'];
+        $rowActionId = $actions['rowActionId'];
 
         $turn['patrician_col'] = $col;
         $turn['patrician_row'] = $row;
