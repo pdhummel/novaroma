@@ -65,6 +65,8 @@ namespace Bga\GameFramework {
         public static array $forumPlacement = [];
         /** @var array<int, string> in-memory forum_action map: slot_id => action id */
         public static array $forumAction = [];
+        /** @var array<int, array<string,int>> in-memory emperor_placement rows */
+        public static array $emperorPlacement = [];
         /** @var int row count for the `player` table (playerCount) */
         public static int $playerCount = 4;
 
@@ -78,6 +80,7 @@ namespace Bga\GameFramework {
             self::$queries = [];
             self::$forumPlacement = [];
             self::$forumAction = [];
+            self::$emperorPlacement = [];
             self::$playerCount = 4;
         }
 
@@ -147,6 +150,19 @@ namespace Bga\GameFramework {
                 $row = self::intFrom($sql, '`row`\s*=\s*(\d+)');
                 foreach (self::$forumPlacement as $r) {
                     if ($r['round'] === $round && $r['col'] === $col && $r['row'] === $row) {
+                        return [['id' => 1]];
+                    }
+                }
+                return [];
+            }
+
+            // isCellOccupied (Emperor): SELECT `id` FROM `emperor_placement` WHERE round=X grid_x=Y grid_y=Z
+            if (preg_match('/FROM\s+`emperor_placement`/i', $sql)) {
+                $round = self::intFrom($sql, '`round`\s*=\s*(\d+)');
+                $col = self::intFrom($sql, '`grid_x`\s*=\s*(\d+)');
+                $row = self::intFrom($sql, '`grid_y`\s*=\s*(\d+)');
+                foreach (self::$emperorPlacement as $r) {
+                    if ($r['round'] === $round && $r['grid_x'] === $col && $r['grid_y'] === $row) {
                         return [['id' => 1]];
                     }
                 }
@@ -337,6 +353,20 @@ namespace {
     assert_throws(static fn () => $g->placePatrician(3, 0, 0), 'duplicate cell throws', $failures, $checks);
     // (The throws do not mutate the store, so the count is still 2.)
     assert_true($g->countPatriciansThisRound(1) === 2, 'count unchanged after rejected placements', $failures, $checks);
+
+    // The Emperor occupies a cell of the same 4x4 grid this round: it counts as
+    // occupied, and a Patrician may not be placed on top of it. Use a cell that
+    // is free of Patricians (the placed ones are at (0,0) and (1,2)).
+    Table::$emperorPlacement = [
+        ['round' => 1, 'grid_x' => 2, 'grid_y' => 2],
+    ];
+    assert_true($g->isCellOccupied(1, 2, 2) === true, 'the Emperor cell is occupied', $failures, $checks);
+    assert_true($g->isCellOccupied(1, 0, 0) === true, 'a Patrician cell is still occupied (forum_placement checked first)', $failures, $checks);
+    assert_true($g->isCellOccupied(1, 3, 3) === false, 'a cell without the Emperor or a Patrician stays unoccupied', $failures, $checks);
+    assert_true($g->isCellOccupied(2, 2, 2) === false, 'Emperor occupancy is scoped to the round', $failures, $checks);
+    assert_throws(static fn () => $g->placePatrician(1, 2, 2), 'placePatrician rejects the Emperor cell', $failures, $checks);
+    Table::$emperorPlacement = [];
+    assert_true($g->isCellOccupied(1, 2, 2) === false, 'a cell is free once the Emperor is gone', $failures, $checks);
 
     // getActionIdForSlot: reads the forum_action map (slot => action id).
     Table::$forumAction = [0 => 'action-recruit', 4 => 'action-race'];

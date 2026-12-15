@@ -729,6 +729,11 @@ class Game extends \Bga\GameFramework\Table
     /**
      * Whether a Forum cell is occupied this round (by any piece).
      *
+     * A cell is occupied if a Patrician or Legionnaire was placed there this
+     * round (forum_placement) OR if the Emperor figure is on it this round
+     * (emperor_placement) — the Emperor occupies a cell of the same 4x4 grid,
+     * so a Patrician may not be placed on top of it.
+     *
      * @return bool
      */
     public function isCellOccupied(int $round, int $col, int $row): bool
@@ -738,6 +743,18 @@ class Game extends \Bga\GameFramework\Table
             "WHERE `round` = " . (int) $round .
             " AND `col` = " . (int) $col .
             " AND `row` = " . (int) $row .
+            " LIMIT 1"
+        );
+        if ($this->firstRow($rows) !== null) {
+            return true;
+        }
+        // The Emperor occupies a cell of the same 4x4 grid this round; a
+        // Patrician may not be placed on top of it (emperor_placement).
+        $rows = $this->getCollectionFromDb(
+            "SELECT `id` FROM `emperor_placement` " .
+            "WHERE `round` = " . (int) $round .
+            " AND `grid_x` = " . (int) $col .
+            " AND `grid_y` = " . (int) $row .
             " LIMIT 1"
         );
         return $this->firstRow($rows) !== null;
