@@ -1614,8 +1614,16 @@ class Game extends \Bga\GameFramework\Table
         $this->setupEmperorStack();
 
         // Activate the first player (First Player Token holder) once everything
-        // has been initialized and ready.
-        $this->activeNextPlayer($firstPlayerId);
+        // has been initialized and ready. The first player is the active player
+        // when the Emperor Phase starts, so they are the one who places the
+        // Emperor; the Forum Phase then re-activates them (changeActivePlayer) so
+        // the SAME player is also the first to place a Patrician.
+        //
+        // Use changeActivePlayer($firstPlayerId), NOT activeNextPlayer($firstPlayerId):
+        // activeNextPlayer activates the player *after* $firstPlayerId, which would
+        // let the successor place the Emperor while the first player places the
+        // Patrician (the Emperor and the first Patrician must be the same player).
+        $this->gamestate->changeActivePlayer($firstPlayerId);
 
         return EmperorPhase::class;
     }

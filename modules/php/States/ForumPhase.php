@@ -39,8 +39,9 @@ class ForumPhase extends GameState
      * 1. Mark the phase as "forum" (the global the front end reads).
      * 2. Fresh Forum for this round (skeleton's equivalent of Cleanup step 3
      *    "recall Patricians"; the full Cleanup Phase will also do this).
-     * 3. Activate the round's first player so the clockwise turn order starts
-     *    there; activeNextPlayer then cycles by ascending player id (clockwise).
+     * 3. Activate the round's first player (the First Player Token holder) so the
+     *    clockwise turn order starts there; NextPlayer then cycles to the next
+     *    player with activeNextPlayer().
      * 4. Hand off to the first player's turn.
      *
      * @param int $activePlayerId the active player on entry (unused; we set it)
@@ -55,12 +56,14 @@ class ForumPhase extends GameState
         $this->game->resetForumPlacements();
 
         // 3. Activate the round's first player so the turn order starts there.
-        // NOTE (open question, design doc §10): the exact BGA API to activate a
-        // *specific* player mid-game is unconfirmed; this mirrors setupNewGame's
-        // activeNextPlayer($firstPlayerId). Verify on the framework.
+        // Use changeActivePlayer to select this *specific* player: it makes the
+        // given player the active one. Do NOT use activeNextPlayer($firstPlayer)
+        // here — that activates the player *after* the first player, which would
+        // skip the first player and let the next player place the first
+        // Patrician (the first player must place the first Patrician each round).
         $firstPlayer = (int) $this->game->getFirstPlayer();
         if ($firstPlayer > 0) {
-            $this->game->activeNextPlayer($firstPlayer);
+            $this->game->gamestate->changeActivePlayer($firstPlayer);
         }
 
         // 4. Hand off to the first player's turn.
