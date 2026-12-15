@@ -19,16 +19,27 @@ declare(strict_types=1);
 namespace Bga\Games\NovaRoma;
 
 use Bga\GameFramework\States\GameState;
+use Bga\GameFramework\States\PossibleAction;
+use Bga\GameFramework\UserException;
 use Bga\Games\NovaRoma\States\ForumTurn;
 
 /**
  * Base class for the eight Forum action sub-states (the orchestration skeleton).
  *
- * Each Forum action (rulebook pp.8-13) is its own ACTIVE_PLAYER state. In this
- * skeleton they are all stubs: entering one immediately returns to the player's
- * turn (ForumTurn). The real action logic (and the power calculation, and moving
- * the "performed" marking out of ForumTurn::actPerformAction and into each
- * action's completion) is a later step (design doc §11).
+ * Each Forum action (rulebook pp.8-13) is its own ACTIVE_PLAYER state entered
+ * from ForumTurn::actPerformAction, which marks the action the active one (in the
+ * turn) and transitions here. Unlike the old stub (which returned to the turn on
+ * entry), a sub-state now STAYS active and presents the action's sub-choices —
+ * one of which is ALWAYS available: the forfeit (actForfeit, gain 1 Coin, no
+ * Followers/powers, complete the action; rulebook p.7). The skeleton actions have
+ * no other sub-choices yet, so the only controls are the always-available forfeit
+ * and a finish (actFinish) that completes the action.
+ *
+ * Completing the action (finish or forfeit) clears the active action and returns
+ * to ForumTurn, which offers the remaining action / End Turn. The real action
+ * logic (mandatory + optional sub-actions) and the power calculation are a later
+ * step (design doc §11); those sub-actions will live alongside actForfeit /
+ * actFinish here or in the concrete subclass.
  *
  * This class is intentionally NOT a discoverable state: it lives outside the
  * States/ directory (so the framework's state auto-discovery does not pick it up)
@@ -39,29 +50,112 @@ use Bga\Games\NovaRoma\States\ForumTurn;
 abstract class ActionStateBase extends GameState
 {
     /**
-     * Skeleton: an action sub-state does nothing but return to the turn. The
-     * "performed" marking is currently done by ForumTurn::actPerformAction; a
-     * later step moves it here (into each action's completion).
+     * @var Game the game (supplied by each concrete subclass's promoted
+     *   constructor parameter; declared here so the shared sub-actions below can
+     *   reach the turn helpers).
+     */
+    protected Game $game;
+
+    /**
+     * The action sub-state does not auto-transition on entry: it stays active,
+     * presenting the action's sub-choices (the always-available forfeit plus a
+     * finish, and — for the real actions — their own mandatory/optional steps).
+     * The skeleton resolves no mandatory step here.
      *
-     * @param int $activePlayerId the acting player (unused by the skeleton)
-     * @return class-string<GameState> the next state (ForumTurn)
+     * @param int $activePlayerId the acting player (the current player)
+     * @return void
      */
     function onEnteringState(int $activePlayerId)
     {
+        // No mandatory step in the skeleton; the sub-state waits for the player
+        // to finish (actFinish) or forfeit (actForfeit).
+    }
+
+    /**
+     * The sub-state's state args for the front end: the action id being performed
+     * (the active action set by ForumTurn::actPerformAction). The front end names
+     * the action and offers Finish / Forfeit. The real actions will add their
+     * power and (for Petition) the petition flag here (design doc §4.4).
+     *
+     * @return array<string, mixed>
+     */
+    public function getArgs(): array
+    {
+        return [
+            'actionId' => $this->game->getActiveAction(),
+        ];
+    }
+
+    /**
+     * Finish the action: mark it performed and return to the turn, which offers
+     * the remaining action / End Turn. Available in every action sub-state
+     * alongside the always-available forfeit. The active action is cleared.
+     *
+     * @param int $activePlayerId the acting player
+     * @return class-string<GameState> the next state (ForumTurn)
+     * @throws UserException if no action is active (nothing to finish)
+     */
+    #[PossibleAction]
+    public function actFinish(int $activePlayerId)
+    {
+        $actionId = $this->game->getActiveAction();
+        if ($actionId === null) {
+            throw new UserException('No action is in progress to finish');
+        }
+        $this->game->markActionPerformed($actionId);
+        $this->game->setActiveAction(null);
+        return ForumTurn::class;
+    }
+
+    /**
+     * Forfeit the action: gain 1 Coin (no Followers/powers), complete the action,
+     * and return to the turn (rulebook p.7). This is the sub-action that is
+     * ALWAYS available in every action sub-state. The active action is cleared and
+     * the turn is offered the remaining action / End Turn.
+     *
+     * @param int $activePlayerId the acting player
+     * @return class-string<GameState> the next state (ForumTurn)
+     * @throws UserException if no action is active (nothing to forfeit)
+     */
+    #[PossibleAction]
+    public function actForfeit(int $activePlayerId)
+    {
+        $actionId = $this->game->getActiveAction();
+        if ($actionId === null) {
+            throw new UserException('No action is in progress to forfeit');
+        }
+        $this->game->forfeitAction($activePlayerId, $actionId);
+        $this->game->setActiveAction(null);
+
+        // The forfeit added a Coin (forfeitAction). The player board is drawn
+        // once in setup() and BGA does not re-run setup() on a state change, so
+        // notify with the player's fresh board row so the front end can redraw
+        // the Coin (and any other changed resource) without a page refresh.
+        $this->bga->notify->all(
+            'resourcesChanged',
+            clienttranslate('An action was forfeited (gain 1 Coin)'),
+            $this->game->playerResourceRow($activePlayerId)
+        );
+
         return ForumTurn::class;
     }
 
     /**
      * Zombie mode (required for every ACTIVE_PLAYER state). The acting player has
-     * quit, but the game must still advance. Since the action is a no-op stub that
-     * immediately returns to the turn (see onEnteringState), the zombie simply
-     * advances the game to the next state, ForumTurn.
+     * quit, but the game must still advance. Forfeit the active action (the
+     * simplest legal completion — +1 Coin, no powers) if one is in progress, then
+     * return to the turn, whose zombie finishes the remaining turn.
      *
      * @param int $playerId the (quit) player
      * @return class-string<GameState> the next state (ForumTurn)
      */
     function zombie(int $playerId)
     {
+        $actionId = $this->game->getActiveAction();
+        if ($actionId !== null) {
+            $this->game->forfeitAction($playerId, $actionId);
+            $this->game->setActiveAction(null);
+        }
         return ForumTurn::class;
     }
 }

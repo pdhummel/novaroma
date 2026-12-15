@@ -113,6 +113,23 @@ class Game extends \Bga\GameFramework\Table
     private const STARTING_BUILDING_BLOCKS = 20;
 
     /**
+     * The SELECT column list for a player's board row (id, name, colour, score
+     * and the resource trackers), with the JS-facing aliases. Shared by
+     * getAllDatas (every player) and playerResourceRow (one player) so the two
+     * can never diverge: this is the single source of truth for the player-board
+     * data sent to the front end.
+     */
+    private const PLAYER_RESOURCE_SELECT_COLUMNS =
+        '`player_id` AS `id`, `player_name` AS `name`, `player_color` AS `color`, `player_score` AS `score`, ' .
+        '`player_wheat` AS `wheat`, `player_wine` AS `wine`, ' .
+        '`player_stone` AS `stone`, `player_wood` AS `wood`, ' .
+        '`player_horse` AS `horse`, `player_coins` AS `coins`, ' .
+        '`player_influence` AS `influence`, `player_artisans` AS `artisans`, ' .
+        '`player_achievements` AS `achievements`, `player_patricians` AS `patricians`, ' .
+        '`player_legionnaires` AS `legionnaires`, ' .
+        '`player_buildingblocks` AS `buildingblocks`';
+
+    /**
      * Setup the Forum board at game start.
      *
      * The 8 action tiles are placed in a random order across the 8 Forum slots
@@ -587,6 +604,39 @@ class Game extends \Bga\GameFramework\Table
         }
     }
 
+    /**
+     * Fetch one player's board row (id, name, colour, score and the resource
+     * trackers) as the front end expects it — the same aliases getAllDatas uses
+     * for every player (see PLAYER_RESOURCE_SELECT_COLUMNS, the single source of
+     * truth).
+     *
+     * Used by the "resourcesChanged" notification so the front end can redraw a
+     * player's board after a resource change (e.g. a forfeit's +1 Coin) without a
+     * page refresh: BGA does not re-run setup() on a state change, so the player
+     * board (drawn once in setup()) must be re-drawn from the fresh row here.
+     *
+     * @param int $playerId the player whose board row to fetch
+     * @return array<string, mixed> the player's board row (resource fields
+     *   coerced to int, like getAllDatas); empty when the player is unknown
+     */
+    public function playerResourceRow(int $playerId): array
+    {
+        $row = $this->firstRow(
+            $this->getCollectionFromDb(
+                "SELECT " . self::PLAYER_RESOURCE_SELECT_COLUMNS .
+                " FROM `player` WHERE `player_id` = " . (int) $playerId
+            )
+        );
+        if ($row === null) {
+            return [];
+        }
+        // Coerce the resource fields to int (getCollectionFromDb returns
+        // strings), mirroring coercePlayerResources in getAllDatas.
+        $players = [$playerId => $row];
+        $this->coercePlayerResources($players);
+        return $players[$playerId];
+    }
+
     // -------------------------------------------------------------------------
     // Public global-state accessors for the states (thin wrappers over the
     // modern $this->bga->globals typed store; see initGameGlobalVars /
@@ -983,6 +1033,40 @@ class Game extends \Bga\GameFramework\Table
     public function clearCurrentTurn(): void
     {
         $this->bga->globals->set('current_turn', []);
+    }
+
+    /**
+     * Set the action currently being performed in an action sub-state (the one
+     * whose sub-actions are on screen), or null to clear it when the sub-state
+     * completes and returns to the turn.
+     *
+     * The turn holds both unlocked actions (column + row), so which one the
+     * sub-state is resolving must be tracked here: BGA state args do not persist
+     * across a transition, and the sub-state (actFinish / actForfeit) reads this
+     * to know which of the two to mark. Set by ForumTurn::actPerformAction before
+     * entering the sub-state, cleared on the sub-state's completion.
+     *
+     * @param string|null $actionId the action id, e.g. "action-trade", or null
+     * @return void
+     */
+    public function setActiveAction(?string $actionId): void
+    {
+        $turn = $this->getCurrentTurn();
+        $turn['active_action_id_str'] = $actionId;
+        $this->setCurrentTurn($turn);
+    }
+
+    /**
+     * The action currently being performed in an action sub-state (see
+     * setActiveAction), or null when no sub-state is active (e.g. in the turn
+     * itself).
+     *
+     * @return string|null the active action id, or null
+     */
+    public function getActiveAction(): ?string
+    {
+        $action = $this->getCurrentTurn()['active_action_id_str'] ?? null;
+        return $action === null ? null : (string) $action;
     }
 
     /**
@@ -1705,14 +1789,7 @@ class Game extends \Bga\GameFramework\Table
         // (goods, coins, influence, artisans, achievements, patricians,
         // building blocks) added in dbmodel.sql.
         $result["players"] = $this->getCollectionFromDb(
-            "SELECT `player_id` AS `id`, `player_name` AS `name`, `player_color` AS `color`, `player_score` AS `score`, " .
-            "`player_wheat` AS `wheat`, `player_wine` AS `wine`, " .
-            "`player_stone` AS `stone`, `player_wood` AS `wood`, " .
-            "`player_horse` AS `horse`, `player_coins` AS `coins`, " .
-            "`player_influence` AS `influence`, `player_artisans` AS `artisans`, " .
-            "`player_achievements` AS `achievements`, `player_patricians` AS `patricians`, " .
-            "`player_legionnaires` AS `legionnaires`, " .
-            "`player_buildingblocks` AS `buildingblocks` FROM `player`"
+            "SELECT " . self::PLAYER_RESOURCE_SELECT_COLUMNS . " FROM `player`"
         );
         $this->coercePlayerResources($result["players"]);
         $this->playerEnergy->fillResult($result);

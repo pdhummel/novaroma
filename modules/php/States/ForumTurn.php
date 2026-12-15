@@ -26,12 +26,15 @@ use Bga\Games\NovaRoma\Game;
  * Turn progress is kept in the "current_turn" global (via Game helpers) so it
  * survives the trip through the action sub-states — BGA state args do not persist
  * across a transition. Each action is its own sub-state (TradeAction, ...);
- * performing one transitions to it and returns here. Forfeiting and the (stubbed)
- * Achievement claim are handled inline in this state.
+ * performing one transitions to it (the active action is tracked in the turn so
+ * the sub-state knows which of the two to resolve) and the sub-state returns here
+ * once the action is finished or forfeited. The (stubbed) Achievement claim is
+ * handled inline in this state.
  *
- * This is the orchestration skeleton: the eight action sub-states are stubs that
- * just return here (ActionStateBase); the real action logic (and the power
- * calculation) is a later step.
+ * This is the orchestration skeleton: the eight action sub-states present the
+ * action's sub-choices — one of which is always available, the forfeit (gain 1
+ * Coin, complete the action) — plus a finish; the real action logic (and the
+ * power calculation) is a later step.
  */
 class ForumTurn extends GameState
 {
@@ -176,9 +179,11 @@ class ForumTurn extends GameState
     }
 
     /**
-     * Perform one of the two actions the Patrician unlocked. This marks the
-     * action performed and transitions to the action's sub-state, which (as a
-     * skeleton stub) returns here. (The power calculation is a later step; the
+     * Perform one of the two actions the Patrician unlocked: mark it the active
+     * action (not yet resolved — the sub-state resolves it) and transition to the
+     * action's sub-state. The sub-state then offers the always-available forfeit
+     * (gain 1 Coin, complete the action) alongside a finish; either returns here
+     * with the action resolved. (The power calculation is a later step; the
      * skeleton ignores it.)
      *
      * @param string $actionId       the action id, e.g. "action-trade"
@@ -199,43 +204,12 @@ class ForumTurn extends GameState
             throw new UserException('That action has already been resolved');
         }
 
-        // Skeleton: mark the action performed here (the real action logic, and
-        // the marking, move into the action sub-state in a later step).
-        $this->game->markActionPerformed($actionId);
+        // Mark this the active action (the sub-state resolves it — finishing or
+        // forfeiting it — and clears the flag on completion). The marking moves
+        // into the sub-state's completion (actFinish / actForfeit).
+        $this->game->setActiveAction($actionId);
 
         return $this->actionStateFor($actionId);
-    }
-
-    /**
-     * Forfeit one of the two actions the Patrician unlocked: +1 Coin, no
-     * Followers/powers (rulebook p.7).
-     *
-     * @param string $actionId       the action id, e.g. "action-trade"
-     * @param int    $activePlayerId the acting player
-     * @return void
-     * @throws UserException if the action is not one of the two unlocked or is
-     *   already resolved
-     */
-    #[PossibleAction]
-    public function actForfeitAction(string $actionId, int $activePlayerId): void
-    {
-        $status = $this->pendingActionStatus($actionId);
-        if ($status === null) {
-            throw new UserException('That action is not available this turn');
-        }
-        if ($status !== Game::TURN_ACTION_PENDING) {
-            throw new UserException('That action has already been resolved');
-        }
-        $this->game->forfeitAction($activePlayerId, $actionId);
-
-        // Forfeiting stays in ForumTurn, so notify so the front end can update
-        // the turn (the action's status flips to forfeited, freeing its status
-        // bar button and the End Turn control).
-        $this->bga->notify->all(
-            'actionForfeited',
-            clienttranslate('${player_name} forfeits an action'),
-            $this->turnNotificationData($activePlayerId)
-        );
     }
 
     /**
@@ -299,7 +273,9 @@ class ForumTurn extends GameState
     /**
      * Zombie mode: a (quit) active player still must place a Patrician and
      * resolve the turn. Place a random unoccupied Patrician, forfeit both
-     * actions (the simplest legal completion), and end the turn.
+     * actions (the simplest legal completion), and end the turn. Forfeiting is
+     * done directly through the Game helper (the turn-level actForfeitAction no
+     * longer exists — the forfeit lives in the action sub-states).
      *
      * @param int $playerId the (quit) player
      * @return class-string<GameState> the next state
@@ -322,13 +298,15 @@ class ForumTurn extends GameState
             }
         }
 
-        // Forfeit both actions if still pending, then end the turn.
+        // Forfeit both actions if still pending (the active action, if the player
+        // quit mid-sub-state, is still PENDING and is forfeited here too), then
+        // end the turn.
         $turn = $this->game->getCurrentTurn();
         if (($turn['col_action_status'] ?? null) === Game::TURN_ACTION_PENDING) {
-            $this->actForfeitAction((string) $turn['col_action_id_str'], $playerId);
+            $this->game->forfeitAction($playerId, (string) $turn['col_action_id_str']);
         }
         if (($turn['row_action_status'] ?? null) === Game::TURN_ACTION_PENDING) {
-            $this->actForfeitAction((string) $turn['row_action_id_str'], $playerId);
+            $this->game->forfeitAction($playerId, (string) $turn['row_action_id_str']);
         }
 
         return $this->actEndTurn($playerId);
@@ -353,6 +331,7 @@ class ForumTurn extends GameState
             'col_action_status'   => null,
             'row_action_id_str'   => null,
             'row_action_status'   => null,
+            'active_action_id_str' => null,
             'achievement_claimed' => 0,
         ];
     }
@@ -363,7 +342,7 @@ class ForumTurn extends GameState
      * plus the two unlocked actions and their statuses, and whether an
      * Achievement was claimed), plus the acting player's name.
      *
-     * The in-state actions (place / forfeit / claim) stay in ForumTurn, so they
+     * The in-state actions (place / claim) stay in ForumTurn, so they
      * notify the front end with this payload to re-render the turn without a
      * state transition (BGA does not re-run onEnteringState on a no-op action).
      *

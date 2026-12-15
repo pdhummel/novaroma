@@ -242,11 +242,13 @@ class EmperorPhase {
  */
 
 /**
- * The payload of an in-state ForumTurn action notification (place / forfeit /
- * claim), as sent by ForumTurn::turnNotificationData. It is the turn view the
- * front end renders (the placed Patrician with board coords, the two unlocked
- * actions and their statuses, and whether an Achievement was claimed), plus the
- * acting player's id/name.
+ * The payload of an in-state ForumTurn action notification (place / claim), as
+ * sent by ForumTurn::turnNotificationData. It is the turn view the front end
+ * renders (the placed Patrician with board coords, the two unlocked actions and
+ * their statuses, and whether an Achievement was claimed), plus the acting
+ * player's id/name. (Forfeiting no longer sends this: it emits a
+ * "resourcesChanged" notification carrying the player's fresh board row, see
+ * notif_resourcesChanged.)
  *
  * @typedef {Object} ForumTurnNotification
  * @property {number}        player_id          the acting player's id
@@ -263,9 +265,10 @@ class EmperorPhase {
  * ForumTurn: one player's turn in the Forum Phase.
  *
  * The active player places a Patrician on an unoccupied Forum cell (clicking a
- * highlighted cell), which unlocks two actions (the column and row actions);
- * each is performed (transitioning to its action sub-state, which returns here)
- * or forfeited (+1 coin); one Achievement may be claimed; then the turn ends.
+ * highlighted cell), which unlocks two actions (the column and row actions); each
+ * is performed or forfeited inside its action sub-state (which returns here —
+ * forfeit = +1 coin; the "Forfeit" control lives in the sub-state, not here); one
+ * Achievement may be claimed; then the turn ends.
  *
  * Unlike EmperorPhase (one action that always leaves the state), ForumTurn has
  * several in-state actions, each of which re-enters this state. So
@@ -306,8 +309,10 @@ class ForumTurn {
      *
      * Called by the framework on state entry, and (via
      * Game#renderTurnFromNotification) by the in-state action notifications
-     * (place / forfeit / claim), which do not change the state and so do not
-     * re-run onEnteringState.
+     * (place / claim), which do not change the state and so do not
+     * re-run onEnteringState. (Forfeiting does change state — it returns to
+     * ForumTurn — so it re-renders via onEnteringState, plus the board via the
+     * "resourcesChanged" notification.)
      *
      * @param {ForumTurnArgs} args
      * @param {boolean} isCurrentPlayerActive
@@ -436,15 +441,15 @@ class ForumTurn {
     }
 
     /**
-     * Render the in-game turn bar: the two unlocked actions (a "Forfeit" button
-     * each while pending, or a "(performed)"/"(forfeited)" label once resolved),
-     * plus Claim Achievement (once per turn) and End Turn (enabled only when both
-     * actions are resolved). Shown only to the active player, after the Patrician
-     * is placed.
+     * Render the in-game turn bar: the two unlocked actions (each its name, with a
+     * "(performed)"/"(forfeited)" label once resolved), plus Claim Achievement (once
+     * per turn) and End Turn (enabled only when both actions are resolved). Shown
+     * only to the active player, after the Patrician is placed.
      *
      * The two "Perform" buttons live in the top status bar (see
-     * renderActionButtons), not here — this bar is for the turn-level controls
-     * (forfeit / claim / end) and the per-action progress.
+     * renderActionButtons), and forfeiting happens inside the action sub-state
+     * (ActionStateBase) — this bar is for the per-action progress, the Claim
+     * Achievement control, and End Turn.
      *
      * @param {ForumTurnArgs} args
      * @param {boolean} isCurrentPlayerActive
@@ -497,10 +502,10 @@ class ForumTurn {
     }
 
     /**
-     * Append one action's group (its name plus a "Forfeit" button while pending,
-     * or a "(performed)"/"(forfeited)" label once resolved) to the action bar.
-     * The "Perform" control is in the top status bar (renderActionButtons), so a
-     * pending action shows only its Forfeit button here.
+     * Append one action's group (its name, plus a "(performed)"/"(forfeited)" label
+     * once resolved) to the action bar. A pending action shows only its name here:
+     * the "Perform" control is in the top status bar (renderActionButtons), and
+     * forfeiting happens inside the action sub-state (ActionStateBase).
      *
      * @param {HTMLElement} bar the action bar container
      * @param {string|null} actionId the action id (e.g. "action-trade"); skip if null
@@ -529,12 +534,6 @@ class ForumTurn {
             done.className = 'nr-action-forfeited';
             done.textContent = _('(forfeited)');
             group.appendChild(done);
-        } else {
-            // Pending: offer Forfeit (Perform is in the top status bar).
-            const forfeitBtn = document.createElement('button');
-            forfeitBtn.textContent = _('Forfeit');
-            forfeitBtn.addEventListener('click', () => this.onForfeitAction(actionId));
-            group.appendChild(forfeitBtn);
         }
 
         bar.appendChild(group);
@@ -548,10 +547,10 @@ class ForumTurn {
      *
      * Only the active player, after the Patrician is placed, gets the buttons.
      * BGA clears the status-bar buttons automatically on a state transition, but
-     * an in-state action (place / forfeit / claim) re-renders here without a
+     * an in-state action (place / claim) re-renders here without a
      * transition, so we clear them first to avoid stacking duplicates. The
      * buttons persist across the turn: each re-render (onEnteringState on a
-     * perform, or the notification handlers on place / forfeit / claim) re-adds
+     * perform, or the notification handlers on place / claim) re-adds
      * the still-pending ones, until both actions are resolved.
      *
      * @param {ForumTurnArgs} args
@@ -619,13 +618,6 @@ class ForumTurn {
         this.bga.actions.performAction('actPerformAction', { actionId }).then(() => {});
     }
 
-    /**
-     * @param {string} actionId the action id to forfeit
-     */
-    onForfeitAction(actionId) {
-        this.bga.actions.performAction('actForfeitAction', { actionId }).then(() => {});
-    }
-
     onClaimAchievement() {
         // The skeleton records the claim without the real Mosaic logic.
         this.bga.actions.performAction('actClaimAchievement', { mosaicCell: '' }).then(() => {});
@@ -639,12 +631,19 @@ class ForumTurn {
 /**
  * Base class for the eight Forum action sub-states.
  *
- * In the orchestration skeleton each action is a stub that immediately returns
- * to the player's turn (ForumTurn), so there is no per-action UI yet — only a
- * status-bar message (the action may be entered and left within a single state
- * change, so the message is mostly for debugging). The real per-action UI
- * (sub-choices) is a later step; see docs/game-states.md §4.4. Each concrete
- * action subclass overrides actionLabel() to name itself.
+ * Each action is an ACTIVE_PLAYER sub-state entered from
+ * ForumTurn::actPerformAction (which marks the action the active one and
+ * transitions here) and left by its completion (Forfeit), which returns to the
+ * turn. Every action offers one ALWAYS-available sub-action in the skeleton (the
+ * real per-action sub-choices come later — see docs/game-states.md §4.4):
+ *   - Forfeit (actForfeit): gain 1 coin (no Followers/powers), complete the action.
+ *
+ * The Forfeit control lives in the top status bar (like ForumTurn's "Perform"
+ * buttons), not an in-game bar at the bottom of the page. (No "Finish" control:
+ * in the skeleton Forfeit is the only way to leave a sub-state; when the real
+ * action logic is added, each action's own sub-choices will provide its
+ * completion, alongside this Forfeit.) Each concrete action subclass overrides
+ * actionLabel() to name itself.
  */
 class ActionStateBase {
     /**
@@ -661,11 +660,37 @@ class ActionStateBase {
      * @param {boolean} isCurrentPlayerActive
      */
     onEnteringState(args, isCurrentPlayerActive) {
-        // Skeleton: no per-action UI. Just announce the action on the status bar.
         // (The action name is not a standard clienttranslate placeholder, so it is
         // interpolated into a plain string rather than a _() template.)
         const who = isCurrentPlayerActive ? _('You') : _('${actplayer}');
-        this.bga.statusBar.setTitle(`${this.actionLabel()} action (skeleton) — ${who}`);
+        this.bga.statusBar.setTitle(`${this.actionLabel()} action — ${who}`);
+        this.renderActionButtons(isCurrentPlayerActive);
+    }
+
+    /**
+     * Render the action sub-state's control in the top status bar: the
+     * always-available Forfeit (actForfeit: +1 coin, completes the action). Shown
+     * only to the active player. BGA auto-clears the status-bar buttons on a state
+     * transition (the return to ForumTurn), but we clear them first so a re-entry
+     * does not stack duplicates. The real per-action sub-choices are added
+     * alongside this later.
+     *
+     * @param {boolean} isCurrentPlayerActive
+     */
+    renderActionButtons(isCurrentPlayerActive) {
+        if (!isCurrentPlayerActive) {
+            return;
+        }
+        this.bga.statusBar.removeActionButtons();
+        this.bga.statusBar.addActionButton(_('Forfeit'), () => this.onForfeit());
+    }
+
+    /**
+     * Forfeit the active action: gain 1 coin (no Followers/powers), complete the
+     * action, return to the turn (actForfeit).
+     */
+    onForfeit() {
+        this.bga.actions.performAction('actForfeit', {}).then(() => {});
     }
 
     /**
@@ -1534,15 +1559,43 @@ export class Game {
     }
 
     /**
-     * Handle the "actionForfeited" notification: re-render the turn after an
-     * action is forfeited (forfeiting stays in ForumTurn). The forfeited
-     * action's status-bar button disappears and the turn bar shows its
-     * "(forfeited)" label (and may enable End Turn).
+     * Handle the "resourcesChanged" notification: redraw the affected player's
+     * board after a resource change (e.g. a forfeit's +1 Coin) without a page
+     * refresh. BGA does not re-run setup() on a state change, and the player
+     * board is drawn once in setup(), so the change must be re-drawn here. The
+     * payload is the player's fresh board row (id, name, colour and the resource
+     * trackers; Game::playerResourceRow). We merge the fresh row into gamedatas
+     * (the single source of truth for the board render, which also keeps the
+     * player's energy) and rebuild that player's board in place, preserving its
+     * region (self vs others).
      *
-     * @param {ForumTurnNotification} args
+     * @param {NovaRomaPlayer} args
      */
-    async notif_actionForfeited(args) {
-        this.renderTurnFromNotification(args);
+    async notif_resourcesChanged(args) {
+        const playerId = Number(args.id);
+        const players = this.gamedatas && this.gamedatas.players;
+        const player = players && Object.values(players).find(
+            (p) => Number(p.id) === playerId
+        );
+        if (!player) {
+            return;
+        }
+        // Update only the resource trackers (name/colour are unchanged by a
+        // resource change); the same list the backend coerces
+        // (coercePlayerResources / PLAYER_RESOURCE_SELECT_COLUMNS).
+        const resourceFields = [
+            'wheat', 'wine', 'stone', 'wood', 'horse', 'coins', 'influence',
+            'artisans', 'achievements', 'patricians', 'legionnaires', 'buildingblocks',
+        ];
+        for (const field of resourceFields) {
+            if (field in args) {
+                player[field] = args[field];
+            }
+        }
+        const existing = document.getElementById(`player-board-${playerId}`);
+        if (existing) {
+            existing.replaceWith(this.createPlayerBoard(player));
+        }
     }
 
     /**
@@ -1558,7 +1611,7 @@ export class Game {
 
     /**
      * Re-render the ForumTurn UI from an in-state action's notification payload
-     * (place / forfeit / claim). The payload is the turn view (see
+     * (place / claim). The payload is the turn view (see
      * ForumTurn::turnNotificationData); we rebuild the ForumTurnArgs the render
      * methods expect and hand it to ForumTurn#renderTurn. The unoccupied cells
      * are not re-drawn: after the Patrician is placed there are none to show, and

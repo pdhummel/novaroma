@@ -211,15 +211,18 @@ re-numbering): `10–19` Emperor, `20–29` Forum (turn) phase, `30–39` Cleanu
   - `actPerformAction($actionId, …)` — enter the corresponding `<Action>State`
     (40–47). Only legal for the two actions this Patrician unlocked, and only
     once each. Passes the action's power (and the `petition` flag if reached via
-    `PetitionAction`) as state args.
-  - `actForfeitAction($actionId)` — forfeit one of the two actions: **gain 1
-    coin**, no Followers/powers may be used; mark that action `forfeited`.
+    `PetitionAction`) as state args. The action is **not** resolved here — the
+    sub-state resolves it (Finish or Forfeit); see §4.4.
   - `actEndTurn()` — legal only after the Patrician is placed **and** both
     actions are `performed` or `forfeited`. Cleans up the `forum_turn` row and
     **returns `NextPlayer::class`**.
+- **Forfeit:** forfeiting an action is **not** a turn-level action; it is an
+  always-available sub-action of each action sub-state (see §4.4 — `actForfeit`),
+  which gains 1 coin (no Followers/powers), marks the action `forfeited`, and
+  returns to `ForumTurn`.
 - **Exit:** `actEndTurn → NextPlayer`. Each `actPerformAction → <Action>State`;
-  each `<Action>State` returns to `ForumTurn` with that action marked
-  `performed`.
+  each `<Action>State` returns to `ForumTurn` with that action marked `performed`
+  (Finish) or `forfeited` (Forfeit).
 
 ### 4.4 The eight action states (40–47)
 
@@ -236,9 +239,26 @@ Common contract for all eight:
   reached via `PetitionAction`, it returns to `PetitionAction` instead (see
   §4.4.3) so the petition's "other action" completes before the turn continues.
 - **Forfeit / partial:** a player may perform a *partial* action (skip optional
-  steps) by simply not taking the optional sub-actions and finishing early;
-  *forfeiting* (the whole action, +1 coin, no powers) is handled in
-  `ForumTurn::actForfeitAction`, not inside the action state.
+  steps) by simply not taking the optional sub-actions and finishing early
+  (`actFinish`). *Forfeiting* (the whole action, +1 coin, no powers) is an
+  **always-available sub-action of every action sub-state** — `actForfeit`, a
+  `#[PossibleAction]` on `ActionStateBase` inherited by all eight — not a
+  turn-level action. `actForfeit` gains 1 coin (no Followers/powers), marks the
+  action `forfeited`, clears the active action, and returns `ForumTurn`.
+  **Skeleton UI:** each action sub-state renders only the always-available
+  **Forfeit** control, in the top status bar (like `ForumTurn`'s "Perform"
+  buttons — `statusBar.addActionButton`, not an in-game bar). The **Finish**
+  control (`actFinish`) is kept as a building block for the real action logic but
+  is not rendered yet.
+- **Redrawing the board after a resource change:** BGA does **not** re-run
+  `setup()` on a state change, and the player board (with its resource overlays)
+  is drawn once in `setup()`. So a resource change must be re-drawn by a
+  notification: `actForfeit` emits `resourcesChanged` carrying the player's fresh
+  board row (`Game::playerResourceRow`, the same columns `getAllDatas` sends), and
+  the front end's `notif_resourcesChanged` merges it into `gamedatas` and rebuilds
+  that player's board in place (so the +1 Coin is visible without a page refresh).
+  Every later action that changes resources (Trade, Produce, ...) should emit the
+  same notification.
 
 Each action's steps (from pp.8–13, summary card p.24):
 
@@ -738,9 +758,9 @@ stub returns `ForumTurn`), never a terminal non-`ST_END_GAME` node. (The old
 | `EmperorPhase` | `actPlaceEmperor` | `ForumPhase` (20) |
 | `ForumPhase` | `onEnteringState` | `ForumTurn` (25) [first player] |
 | `ForumTurn` | `actPerformAction($id)` | `<Action>State` (40–47) |
-| `ForumTurn` | `actForfeitAction` / `actClaimAchievement` / `actPlacePatrician` / `actPlaceLegionnaire` | `ForumTurn` (25) [stay] |
+| `ForumTurn` | `actClaimAchievement` / `actPlacePatrician` / `actPlaceLegionnaire` | `ForumTurn` (25) [stay] |
 | `ForumTurn` | `actEndTurn` | `NextPlayer` (90) |
-| `<Action>State` | `actFinish*` | `ForumTurn` (25) — or `PetitionAction` (42) if `petition` |
+| `<Action>State` | `actFinish` / `actForfeit` | `ForumTurn` (25) — or `PetitionAction` (42) if `petition` |
 | `PetitionAction` | `actPerformActionViaPetition` | `<Action>State` (40–47, `petition=true`) |
 | `PetitionAction` | `actFinishPetition` / `actClaimFirstPlayerToken` | `ForumTurn` (25) |
 | `NextPlayer` | 3N not placed | `ForumTurn` (25) [next player] |
