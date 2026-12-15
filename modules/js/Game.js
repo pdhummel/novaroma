@@ -235,8 +235,10 @@ class EmperorPhase {
  * @property {{col:number,row:number,left:number,top:number}|null} patrician the placed Patrician with board coords (null before placement)
  * @property {string|null}      colActionId          the column action's id (null before placement)
  * @property {number|null}      colActionStatus      0 pending, 1 performed, 2 forfeited
+ * @property {number|null}      colActionPower       the column action's power, rulebook p.7 (null before placement)
  * @property {string|null}      rowActionId          the row action's id (null before placement)
  * @property {number|null}      rowActionStatus      0 pending, 1 performed, 2 forfeited
+ * @property {number|null}      rowActionPower       the row action's power, rulebook p.7 (null before placement)
  * @property {boolean}          achievementClaimed   whether an Achievement was claimed this turn
  * @property {Array<{col:number,row:number,left:number,top:number}>} unoccupiedCells unoccupied grid cells with board coords
  */
@@ -256,10 +258,79 @@ class EmperorPhase {
  * @property {{col:number,row:number,left:number,top:number}|null} patrician the placed Patrician with board coords (null before placement)
  * @property {string|null}   colActionId        the column action's id (null before placement)
  * @property {number|null}   colActionStatus    0 pending, 1 performed, 2 forfeited
+ * @property {number|null}   colActionPower     the column action's power, rulebook p.7 (null before placement)
  * @property {string|null}   rowActionId        the row action's id (null before placement)
  * @property {number|null}   rowActionStatus    0 pending, 1 performed, 2 forfeited
+ * @property {number|null}   rowActionPower     the row action's power, rulebook p.7 (null before placement)
  * @property {boolean}       achievementClaimed whether an Achievement was claimed this turn
  */
+
+/**
+ * An action sub-state's args (ActionStateBase::getArgs): the action being
+ * performed, the acting player, the action's power, and the placed Patrician
+ * (with board coords) so the front end keeps it visible on the Forum while the
+ * action is performed.
+ *
+ * @typedef {Object} ActionSubStateArgs
+ * @property {string|null}   actionId   the active action's id (e.g. "action-trade")
+ * @property {number}        playerId   the acting player's id
+ * @property {number|null}   power      the action's power, rulebook p.7 (null if unknown)
+ * @property {{col:number,row:number,left:number,top:number}|null} patrician the placed Patrician with board coords
+ */
+
+/**
+ * Render the placed Patrician marker on its Forum grid cell, returning the
+ * created element (or null when there is no placed Patrician). Shared by
+ * ForumTurn and the action sub-states (ActionStateBase): each renders it during
+ * its own state and removes it on leaving, so the marker is visible throughout a
+ * turn (the turn AND the action sub-states — it is never removed when an action
+ * is selected) and never duplicated. The marker uses the placing player's
+ * coloured figure (img/<colour>-patrician.png), resolved the same way as the
+ * player-board resource overlay (the image is chosen in CSS via [data-board]).
+ *
+ * @param {Game} game
+ * @param {{col:number,row:number,left:number,top:number}|null} patrician the placed Patrician with board coords (null before placement)
+ * @param {number} playerId the placing player's id
+ * @returns {HTMLElement|null} the marker element, or null when there is no placed Patrician
+ */
+function renderForumPatrician(game, patrician, playerId) {
+    const board = document.getElementById('nr-board');
+    if (!board || !patrician) {
+        return null;
+    }
+    const el = document.createElement('div');
+    el.className = 'nr-patrician';
+    el.title = _('Patrician');
+    const color = playerColorOf(game, playerId);
+    if (color != null) {
+        el.dataset.board = Game.playerBoardName(color);
+    }
+    el.style.left = `${patrician.left}%`;
+    el.style.top = `${patrician.top}%`;
+    board.appendChild(el);
+    return el;
+}
+
+/**
+ * The colour (6-digit hex, optional leading '#') of a player from the loaded
+ * gamedatas, or null if the player is unknown (e.g. gamedatas not loaded).
+ *
+ * @param {Game} game
+ * @param {number} playerId
+ * @returns {string|null}
+ */
+function playerColorOf(game, playerId) {
+    const players = game.gamedatas && game.gamedatas.players;
+    if (!players) {
+        return null;
+    }
+    for (const id of Object.keys(players)) {
+        if (Number(id) === Number(playerId)) {
+            return players[id].color;
+        }
+    }
+    return null;
+}
 
 /**
  * ForumTurn: one player's turn in the Forum Phase.
@@ -303,9 +374,9 @@ class ForumTurn {
     /**
      * Render the whole turn UI (idempotent): clear any previous turn elements,
      * set the status-bar title, then draw the clickable grid (before the
-     * Patrician is placed), the placed Patrician, the in-game turn bar (Forfeit /
-     * Claim Achievement / End Turn), and the two action buttons in the top status
-     * bar.
+     * Patrician is placed), the placed Patrician, the in-game turn bar (the
+     * per-action PROGRESS only), and the turn's CONTROLS in the top status bar
+     * (Perform / Claim Achievement / End Turn — see renderActionButtons).
      *
      * Called by the framework on state entry, and (via
      * Game#renderTurnFromNotification) by the in-state action notifications
@@ -322,11 +393,21 @@ class ForumTurn {
         // this state without going through onLeavingState).
         this.clearElements();
 
-        this.bga.statusBar.setTitle(
-            isCurrentPlayerActive
-                ? _('${you} are in your Forum turn: place a Patrician, then resolve its two actions')
-                : _('${actplayer} is in their Forum turn')
-        );
+        // The status-bar title depends on whether the Patrician is placed: before
+        // it, the active player must place it (then resolve the two actions);
+        // after it, only the two actions remain to resolve. Non-active viewers see
+        // a generic "X is in their Forum turn".
+        if (!isCurrentPlayerActive) {
+            this.bga.statusBar.setTitle(_('${actplayer} is in their Forum turn'));
+        } else if (args.patricianCol == null) {
+            this.bga.statusBar.setTitle(
+                _('${you} are in your Forum turn: place a Patrician, then resolve its two actions')
+            );
+        } else {
+            this.bga.statusBar.setTitle(
+                _('${you} are in your Forum turn: resolve the two actions')
+            );
+        }
 
         this.renderGrid(args, isCurrentPlayerActive);
         this.renderPatrician(args);
@@ -390,66 +471,26 @@ class ForumTurn {
     /**
      * Render the placed Patrician marker on its Forum grid cell (all players see
      * it; it reflects the backend's placed Patrician, so spectators see it too).
-     *
-     * The marker uses the placing player's coloured figure
-     * (img/<colour>-patrician.png), resolved the same way as the player-board
-     * resource overlay (playerBoardName from the player's colour); the image is
-     * chosen in CSS via the element's [data-board] attribute.
+     * The marker is drawn by the shared {@link renderForumPatrician} so the action
+     * sub-states can redraw the very same marker while an action is performed.
      *
      * @param {ForumTurnArgs} args
      */
     renderPatrician(args) {
-        const board = document.getElementById('nr-board');
-        if (!board || !args.patrician) {
-            return;
-        }
-
-        const el = document.createElement('div');
-        el.className = 'nr-patrician';
-        el.title = _('Patrician');
-        // The placed Patrician uses the player's coloured figure
-        // (img/<colour>-patrician.png), like the player-board resource overlay.
-        const color = this.playerColor(args.playerId);
-        if (color != null) {
-            el.dataset.board = Game.playerBoardName(color);
-        }
-        el.style.left = `${args.patrician.left}%`;
-        el.style.top = `${args.patrician.top}%`;
-
-        board.appendChild(el);
-        this._patricianEl = el;
+        this._patricianEl = renderForumPatrician(this.game, args.patrician, args.playerId);
     }
 
     /**
-     * The colour (6-digit hex, optional leading '#') of a player from the loaded
-     * gamedatas, or null if the player is unknown (e.g. gamedatas not loaded).
+     * Render the in-game turn bar: the per-action PROGRESS — the two unlocked
+     * actions, each its name with a "(performed)"/"(forfeited)" label once
+     * resolved. Shown only to the active player, after the Patrician is placed.
      *
-     * @param {number} playerId
-     * @returns {string|null}
-     */
-    playerColor(playerId) {
-        const players = this.game.gamedatas && this.game.gamedatas.players;
-        if (!players) {
-            return null;
-        }
-        for (const id of Object.keys(players)) {
-            if (Number(id) === Number(playerId)) {
-                return players[id].color;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * Render the in-game turn bar: the two unlocked actions (each its name, with a
-     * "(performed)"/"(forfeited)" label once resolved), plus Claim Achievement (once
-     * per turn) and End Turn (enabled only when both actions are resolved). Shown
-     * only to the active player, after the Patrician is placed.
-     *
-     * The two "Perform" buttons live in the top status bar (see
-     * renderActionButtons), and forfeiting happens inside the action sub-state
-     * (ActionStateBase) — this bar is for the per-action progress, the Claim
-     * Achievement control, and End Turn.
+     * The turn's CONTROLS are NOT here: the "Perform" buttons (see
+     * renderActionButtons), forfeiting (inside the action sub-state,
+     * ActionStateBase), Claim Achievement and End Turn all live in the top status
+     * bar. Keeping this bar informational means the player never has to look below
+     * the board for a control — in particular End Turn appears in the status bar
+     * as soon as both actions are resolved (when the "Perform" buttons vanish).
      *
      * @param {ForumTurnArgs} args
      * @param {boolean} isCurrentPlayerActive
@@ -463,35 +504,17 @@ class ForumTurn {
             return;
         }
 
+        // The in-game turn bar now shows the per-action PROGRESS only: each
+        // unlocked action's name, with a "(performed)"/"(forfeited)" label once it
+        // is resolved. The turn's CONTROLS — Claim Achievement and End Turn — live
+        // in the top status bar (renderActionButtons), the primary control area, so
+        // the player always sees them (in particular an End Turn button once both
+        // actions are resolved, when the status bar's "Perform" buttons have gone).
         const bar = document.createElement('div');
         bar.className = 'nr-turn-bar';
 
         this.appendActionButton(bar, args.colActionId, args.colActionStatus);
         this.appendActionButton(bar, args.rowActionId, args.rowActionStatus);
-
-        // Claim Achievement (once per turn, before or after the Patrician).
-        const claimBtn = document.createElement('button');
-        if (args.achievementClaimed) {
-            claimBtn.textContent = _('Achievement claimed');
-            claimBtn.disabled = true;
-        } else {
-            claimBtn.textContent = _('Claim Achievement');
-            claimBtn.addEventListener('click', () => this.onClaimAchievement());
-        }
-        bar.appendChild(claimBtn);
-
-        // End Turn, enabled only when both actions are performed or forfeited.
-        const bothResolved = [args.colActionStatus, args.rowActionStatus].every(
-            (s) => s === 1 || s === 2
-        );
-        const endBtn = document.createElement('button');
-        endBtn.textContent = _('End Turn');
-        if (!bothResolved) {
-            endBtn.disabled = true;
-        } else {
-            endBtn.addEventListener('click', () => this.onEndTurn());
-        }
-        bar.appendChild(endBtn);
 
         // Place the bar just under the board (so it moves with the board).
         const board = document.getElementById('nr-board');
@@ -540,10 +563,17 @@ class ForumTurn {
     }
 
     /**
-     * Render the two action buttons in the top BGA status bar (the banner): one
-     * per unlocked action that is still pending, each performing that action on
-     * click (actPerformAction). A resolved action (performed or forfeited) shows
-     * no button here — its status is reflected in the in-game turn bar.
+     * Render the turn's controls in the top BGA status bar (the banner). These are
+     * the player's primary controls (the in-game turn bar below the board is
+     * informational only — see renderActionBar):
+     *   - one "Perform <action> (<power>)" button per unlocked action that is still
+     *     pending, each performing that action on click (actPerformAction); a
+     *     resolved action (performed or forfeited) shows no button here;
+     *   - a "Claim Achievement" button while it is still available (once per turn);
+     *   - an "End Turn" button once both actions are resolved (actEndTurn). It is
+     *     added only then — the "Perform" buttons have gone by then and BGA
+     *     status-bar buttons are always clickable, so adding it earlier (disabled)
+     *     is not possible.
      *
      * Only the active player, after the Patrician is placed, gets the buttons.
      * BGA clears the status-bar buttons automatically on a state transition, but
@@ -568,25 +598,45 @@ class ForumTurn {
         // Clear any buttons from a previous render (see the method's note on
         // BGA's auto-clear on state transition vs. the in-state re-renders).
         this.bga.statusBar.removeActionButtons();
-        this.addPerformButton(args.colActionId, args.colActionStatus);
-        this.addPerformButton(args.rowActionId, args.rowActionStatus);
+        this.addPerformButton(args.colActionId, args.colActionStatus, args.colActionPower);
+        this.addPerformButton(args.rowActionId, args.rowActionStatus, args.rowActionPower);
+
+        // The turn's other controls live here too: the top status bar is the
+        // primary control area (where the player acts from), so they must be seen
+        // there — not only in the in-game turn bar below the board. In particular
+        // once both actions are resolved the two "Perform" buttons above vanish
+        // (addPerformButton only adds a still-pending one), which would otherwise
+        // leave the status bar empty and the End Turn control hidden:
+        //   - Claim Achievement, while it is still available (once per turn);
+        //   - End Turn, once both actions are resolved. BGA status-bar buttons are
+        //     always clickable, so it is added only when the turn is complete.
+        if (!args.achievementClaimed) {
+            this.bga.statusBar.addActionButton(_( 'Claim Achievement' ), () => this.onClaimAchievement());
+        }
+        const bothResolved = [args.colActionStatus, args.rowActionStatus].every(
+            (s) => Number(s) === 1 || Number(s) === 2
+        );
+        if (bothResolved) {
+            this.bga.statusBar.addActionButton(_( 'End Turn' ), () => this.onEndTurn());
+        }
     }
 
     /**
-     * Add a single "Perform <action>" button to the top status bar for one
-     * still-pending unlocked action. A resolved action (status performed or
+     * Add a single "Perform <action> (<power>)" button to the top status bar for
+     * one still-pending unlocked action. A resolved action (status performed or
      * forfeited) adds nothing.
      *
      * @param {string|null} actionId the action id (e.g. "action-trade"); skip if null
      * @param {number|null} status 0 pending, 1 performed, 2 forfeited
+     * @param {number|null} power the action's power, rulebook p.7 (null -> no parenthetical)
      */
-    addPerformButton(actionId, status) {
+    addPerformButton(actionId, status, power) {
         // Only a still-pending action gets a button.
         if (actionId == null || status !== 0) {
             return;
         }
         this.bga.statusBar.addActionButton(
-            ForumTurn.actionLabel(actionId),
+            ForumTurn.actionLabelWithPower(actionId, power),
             () => this.onPerformAction(actionId)
         );
     }
@@ -601,6 +651,20 @@ class ForumTurn {
         return (actionId || '')
             .replace(/^action-/, '')
             .replace(/\b\w/g, (c) => c.toUpperCase());
+    }
+
+    /**
+     * The action's display label with its power in parentheses, e.g. "Trade (2)"
+     * (rulebook p.7). When the power is unknown (null) only the name is shown,
+     * e.g. "Trade".
+     *
+     * @param {string} actionId the action id (e.g. "action-trade")
+     * @param {number|null} power the action's power (null -> no parenthetical)
+     * @returns {string}
+     */
+    static actionLabelWithPower(actionId, power) {
+        const label = ForumTurn.actionLabel(actionId);
+        return power == null ? label : `${label} (${power})`;
     }
 
     /**
@@ -644,6 +708,12 @@ class ForumTurn {
  * action logic is added, each action's own sub-choices will provide its
  * completion, alongside this Forfeit.) Each concrete action subclass overrides
  * actionLabel() to name itself.
+ *
+ * The sub-state also keeps the placed Patrician visible on the Forum while the
+ * action is performed (it redraws the marker from its `patrician` arg, since BGA
+ * does not persist DOM elements across the transition, and removes it on
+ * leaving — the return to ForumTurn redraws it). The Patrician is never removed
+ * when an action is selected; it stays for the whole turn.
  */
 class ActionStateBase {
     /**
@@ -653,18 +723,47 @@ class ActionStateBase {
     constructor(game, bga) {
         this.game = game;
         this.bga = bga;
+        /** @type {HTMLElement|null} the placed-Patrician marker to remove on leaving */
+        this._patricianEl = null;
     }
 
     /**
-     * @param {Object} args
+     * @param {ActionSubStateArgs} args
      * @param {boolean} isCurrentPlayerActive
      */
     onEnteringState(args, isCurrentPlayerActive) {
         // (The action name is not a standard clienttranslate placeholder, so it is
         // interpolated into a plain string rather than a _() template.)
         const who = isCurrentPlayerActive ? _('You') : _('${actplayer}');
-        this.bga.statusBar.setTitle(`${this.actionLabel()} action — ${who}`);
+        // The action's power (rulebook p.7) is shown in parentheses, like the
+        // ForumTurn "Perform" buttons (e.g. "Trade (2) action — You"); the power
+        // is null only for an unknown action (should not happen here).
+        const name = this.actionLabel();
+        const label = args.power == null ? name : `${name} (${args.power})`;
+        this.bga.statusBar.setTitle(`${label} action — ${who}`);
+
+        // Keep the placed Patrician visible on the Forum while the action is
+        // performed: it was drawn by ForumTurn, but BGA does not persist DOM
+        // elements across the transition, so the sub-state redraws it from its
+        // arg (the Patrician stays for the whole turn; it is only removed in
+        // Cleanup, never when an action is selected). All players see it (it is a
+        // board element).
+        this._patricianEl = renderForumPatrician(this.game, args.patrician, args.playerId);
+
         this.renderActionButtons(isCurrentPlayerActive);
+    }
+
+    /**
+     * Remove the Patrician marker this sub-state drew when leaving (the return to
+     * ForumTurn redraws it, so it stays visible across the whole turn). Without
+     * this the marker would be duplicated on the return to ForumTurn.
+     *
+     * @param {ActionSubStateArgs} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    onLeavingState(args, isCurrentPlayerActive) {
+        this._patricianEl?.remove();
+        this._patricianEl = null;
     }
 
     /**
@@ -1549,8 +1648,9 @@ export class Game {
      * Handle the "patricianPlaced" notification: re-render the turn after a
      * Patrician is placed. Placing a Patrician stays in ForumTurn (no state
      * change), so the framework does not re-run onEnteringState; this draws the
-     * placed (coloured) Patrician and, for the active player, the two action
-     * buttons in the top status bar plus the turn bar.
+     * placed (coloured) Patrician and, for the active player, the turn's controls
+     * in the top status bar (Perform / Claim Achievement) plus the in-game turn
+     * bar (the per-action progress).
      *
      * @param {ForumTurnNotification} args
      */
@@ -1600,8 +1700,9 @@ export class Game {
 
     /**
      * Handle the "achievementClaimed" notification: re-render the turn after an
-     * Achievement is claimed (claiming stays in ForumTurn). The turn bar's Claim
-     * control becomes disabled.
+     * Achievement is claimed (claiming stays in ForumTurn). The "Claim Achievement"
+     * control in the top status bar is dropped (it is only shown while still
+     * available).
      *
      * @param {ForumTurnNotification} args
      */
@@ -1632,8 +1733,10 @@ export class Game {
             patrician: patrician,
             colActionId: args.colActionId,
             colActionStatus: args.colActionStatus,
+            colActionPower: args.colActionPower,
             rowActionId: args.rowActionId,
             rowActionStatus: args.rowActionStatus,
+            rowActionPower: args.rowActionPower,
             achievementClaimed: args.achievementClaimed,
             unoccupiedCells: [],
         };

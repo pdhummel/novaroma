@@ -624,6 +624,37 @@ namespace {
     assert_throws(static fn () => $g->actionPower(1, 'action-nonexistent'), 'unknown action id throws', $failures, $checks);
 
     // -----------------------------------------------------------------------
+    // 6b. actionPowerOrNull — the safe wrapper for rendering an optional power
+    //     label (the "Trade (2)" action buttons / the action sub-state title).
+    //     Returns the power for a valid action, null otherwise (so a caller never
+    //     has to catch actionPower's exception).
+    // -----------------------------------------------------------------------
+    echo "\n[6b] actionPowerOrNull — power or null for rendering\n";
+
+    // Null action id or player -> null (before placement the action ids are null).
+    $g = make_power_game();
+    assert_true($g->actionPowerOrNull(1, null) === null, 'null action id -> null power', $failures, $checks);
+    assert_true($g->actionPowerOrNull(0, 'action-trade') === null, 'player 0 -> null power', $failures, $checks);
+    assert_true($g->actionPowerOrNull(null, 'action-trade') === null, 'null player -> null power', $failures, $checks);
+
+    // An unknown action id (not on the Forum) -> null (actionPower would throw).
+    assert_true($g->actionPowerOrNull(1, 'action-nonexistent') === null, 'unknown action id -> null power (no throw)', $failures, $checks);
+
+    // A valid action id returns the power, matching actionPower (1 Patrician in
+    // column 0, no Emperor -> power 1; the column action is slot 0 = recruit).
+    $g->placePatrician(1, 0, 0);
+    assert_true($g->actionPowerOrNull(1, 'action-recruit') === 1, 'valid action -> its power (matches actionPower)', $failures, $checks);
+    assert_true($g->actionPowerOrNull(1, 'action-recruit') === $g->actionPower(1, 'action-recruit'), 'actionPowerOrNull equals actionPower for a valid action', $failures, $checks);
+
+    // A full column + the Emperor caps at 3 (same as actionPower).
+    $g2 = make_power_game();
+    $g2->placePatrician(1, 0, 0);
+    $g2->placePatrician(1, 0, 1);
+    $g2->placePatrician(1, 0, 2);
+    Table::$emperorPlacement = [['round' => 1, 'grid_x' => 0, 'grid_y' => 1]];
+    assert_true($g2->actionPowerOrNull(1, 'action-recruit') === 3, 'valid action -> capped power 3', $failures, $checks);
+
+    // -----------------------------------------------------------------------
     // 7. placePatrician decrements the placing player's Patrician supply
     //    (the "available patricians" shown on the player board: 3 at setup,
     //    recalled to 3 in Cleanup each round). addPatricians / setPatricians

@@ -244,14 +244,16 @@
 .nr-patrician[data-board="blue"]   { background-image: url('img/blue-patrician.png'); }
 .nr-patrician[data-board="pink"]   { background-image: url('img/pink-patrician.png'); }
 
-/* The turn action bar (a horizontal strip of buttons under the board).
+/* The turn action bar (a horizontal strip of PROGRESS under the board).
  *
- * Shown only to the active player while a Patrician is placed and its two actions
- * are not both resolved. Each unlocked action shows its name (with a
- * "(performed)"/"(forfeited)" label once resolved); the "Perform" control lives in
- * the top status bar, and forfeiting happens inside the action sub-state (which
- * offers its Forfeit control in the top status bar too). Plus "Claim Achievement"
- * (once per turn) and "End Turn" (enabled only when both actions are resolved).
+ * Shown only to the active player while a Patrician is placed. It shows the
+ * per-action PROGRESS only: each unlocked action's name (with a
+ * "(performed)"/"(forfeited)" label once resolved). The turn's CONTROLS are NOT
+ * here — the "Perform" buttons and forfeiting happen in the top status bar (the
+ * action sub-state offers its Forfeit control there too), and "Claim Achievement"
+ * (once per turn) and "End Turn" (added once both actions are resolved) live in
+ * the top status bar as well. Keeping the controls in the status bar means the
+ * player never has to look below the board for a control.
  * Rendered by Game.js ForumTurn.onEnteringState.
  */
 .nr-turn-bar {

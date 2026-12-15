@@ -104,8 +104,13 @@ class ForumTurn extends GameState
             'patrician'          => $patrician,
             'colActionId'        => $turn['col_action_id_str'] ?? null,
             'colActionStatus'    => $turn['col_action_status'] ?? null,
+            // The power of each unlocked action (rulebook p.7), so the front end
+            // can label its buttons "Trade (2)". Null before the Patrician is
+            // placed (the action ids are null then); see actionPowerOrNull.
+            'colActionPower'     => $this->game->actionPowerOrNull($playerId, $turn['col_action_id_str'] ?? null),
             'rowActionId'        => $turn['row_action_id_str'] ?? null,
             'rowActionStatus'    => $turn['row_action_status'] ?? null,
+            'rowActionPower'     => $this->game->actionPowerOrNull($playerId, $turn['row_action_id_str'] ?? null),
             'achievementClaimed' => (bool) ($turn['achievement_claimed'] ?? 0),
             'unoccupiedCells'    => $unoccupied,
         ];
@@ -372,8 +377,12 @@ class ForumTurn extends GameState
             'patrician'          => $patrician,
             'colActionId'        => $turn['col_action_id_str'] ?? null,
             'colActionStatus'    => $turn['col_action_status'] ?? null,
+            // The power of each unlocked action (rulebook p.7), so the patrician
+            // re-render labels the buttons "Trade (2)". Null before placement.
+            'colActionPower'     => $this->game->actionPowerOrNull($playerId, $turn['col_action_id_str'] ?? null),
             'rowActionId'        => $turn['row_action_id_str'] ?? null,
             'rowActionStatus'    => $turn['row_action_status'] ?? null,
+            'rowActionPower'     => $this->game->actionPowerOrNull($playerId, $turn['row_action_id_str'] ?? null),
             'achievementClaimed' => (bool) ($turn['achievement_claimed'] ?? 0),
         ];
     }

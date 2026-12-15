@@ -110,6 +110,8 @@ namespace Bga\GameFramework {
         public static array $forumPlacement = [];
         /** @var array<int, string> in-memory forum_action map: slot_id => action id */
         public static array $forumAction = [];
+        /** @var array<int, array<string,int>> in-memory emperor_placement rows */
+        public static array $emperorPlacement = [];
         /** @var int row count for the `player` table (playerCount) */
         public static int $playerCount = 4;
         /** @var array<int, array<string,int>> in-memory `player` resources,
@@ -125,6 +127,7 @@ namespace Bga\GameFramework {
             self::$queries = [];
             self::$forumPlacement = [];
             self::$forumAction = [];
+            self::$emperorPlacement = [];
             self::$playerCount = 4;
             self::$playerResources = [];
         }
@@ -236,6 +239,46 @@ namespace Bga\GameFramework {
                 return [['n' => $n]];
             }
 
+            // forum_action: getActionIdForSlot (slot_id -> action_id_str) OR
+            // getSlotForAction (action_id_str -> slot_id). Dispatch on which
+            // filter the query carries.
+            if (preg_match('/FROM\s+`forum_action`/i', $sql)) {
+                $slot = self::intOrNullFrom($sql, '`slot_id`\s*=\s*(\d+)');
+                if ($slot !== null) {
+                    $id = self::$forumAction[$slot] ?? null;
+                    return $id === null ? [] : [['action_id_str' => $id]];
+                }
+                $actionId = self::stringFrom($sql, "`action_id_str`\s*=\s*'([^']*)'");
+                foreach (self::$forumAction as $s => $a) {
+                    if ($a === $actionId) {
+                        return [['slot_id' => (int) $s]];
+                    }
+                }
+                return [];
+            }
+
+            // Emperor queries: emperorInLine (only grid_x OR only grid_y present)
+            // / isCellOccupied (grid_x AND grid_y). Filter on whichever cell the
+            // query carries; absent cells are left unfiltered.
+            if (preg_match('/FROM\s+`emperor_placement`/i', $sql)) {
+                $round = self::intFrom($sql, '`round`\s*=\s*(\d+)');
+                $gx = self::intOrNullFrom($sql, '`grid_x`\s*=\s*(\d+)');
+                $gy = self::intOrNullFrom($sql, '`grid_y`\s*=\s*(\d+)');
+                foreach (self::$emperorPlacement as $r) {
+                    if ($r['round'] !== $round) {
+                        continue;
+                    }
+                    if ($gx !== null && $r['grid_x'] !== $gx) {
+                        continue;
+                    }
+                    if ($gy !== null && $r['grid_y'] !== $gy) {
+                        continue;
+                    }
+                    return [['id' => 1]];
+                }
+                return [];
+            }
+
             return [];
         }
 
@@ -245,6 +288,26 @@ namespace Bga\GameFramework {
                 return (int) $m[1];
             }
             return 0;
+        }
+
+        /** Extract the first integer captured by $pattern from $sql, or null if
+         *  the pattern is absent (so an optional filter can be skipped). */
+        private static function intOrNullFrom(string $sql, string $pattern): ?int
+        {
+            if (preg_match('/' . $pattern . '/', $sql, $m)) {
+                return (int) $m[1];
+            }
+            return null;
+        }
+
+        /** Extract the first string captured by $pattern from $sql, or null if
+         *  the pattern is absent. */
+        private static function stringFrom(string $sql, string $pattern): ?string
+        {
+            if (preg_match('/' . $pattern . '/', $sql, $m)) {
+                return (string) $m[1];
+            }
+            return null;
         }
     }
 
@@ -304,6 +367,7 @@ namespace {
     use Bga\GameFramework\BgaStub;
     use Bga\GameFramework\GamestateStub;
     use Bga\GameFramework\Table;
+    use Bga\Games\NovaRoma\ForumArea;
     use Bga\Games\NovaRoma\Game;
     use Bga\Games\NovaRoma\States\ForumTurn;
     use Bga\Games\NovaRoma\States\NextPlayer;
@@ -379,6 +443,21 @@ namespace {
             'active_action_id_str' => null,
             'achievement_claimed'  => 0,
         ]);
+    }
+
+    /**
+     * The canonical (unshuffled) Forum layout: slot => action id, matching
+     * ForumArea::TILES reading order, so the slot -> action -> line mapping is
+     * known and stable for the getArgs power tests.
+     *
+     * @return array<int, string>
+     */
+    function canonicalForum(): array
+    {
+        return [
+            0 => 'action-recruit',   1 => 'action-build',     2 => 'action-produce', 3 => 'action-sail',
+            4 => 'action-race',      5 => 'action-petition',  6 => 'action-trade',   7 => 'action-upgrade',
+        ];
     }
 
     echo "== Action-forfeit flow tests ==\n";
@@ -530,6 +609,68 @@ namespace {
     $next = (new NextPlayer($g))->onEnteringState(1);
     assert_true($next === CleanupPhase::class, 'NextPlayer -> CleanupPhase when all patricians are placed', $failures, $checks);
     assert_true($g->gamestate->activeNextPlayer === [], 'NextPlayer does NOT activate a next player when the round is complete', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 6. getArgs carries the placed Patrician (with board coords) and each
+    //    action's power — so the front end keeps the Patrician visible while an
+    //    action is performed (the action sub-state redraws it from its `patrician`
+    //    arg) and labels its buttons "Trade (2)".
+    // -----------------------------------------------------------------------
+    echo "\n[6] getArgs carries the Patrician and the action powers\n";
+
+    // A turn with a Patrician at (0,0): the column action is slot 0 (recruit), the
+    // row action is slot 4 (race). The Patrician is in forum_placement (so the
+    // power counts it) and the canonical Forum layout is installed (so the slot
+    // -> action -> line mapping resolves).
+    $g = make_game();
+    Table::$forumAction = canonicalForum();
+    $g->placePatrician(1, 0, 0);
+    make_turn($g, 'action-recruit', 'action-race');
+    $cell = ForumArea::emperorGridPosition(0, 0);
+
+    $args = (new ForumTurn($g))->getArgs();
+    assert_true($args['patrician'] !== null, 'ForumTurn::getArgs carries the placed Patrician', $failures, $checks);
+    assert_true($args['patrician']['col'] === 0 && $args['patrician']['row'] === 0, 'the Patrician carries its grid cell (0,0)', $failures, $checks);
+    assert_true($args['patrician']['left'] === $cell['x'] && $args['patrician']['top'] === $cell['y'], 'the Patrician carries its board coords (emperorGridPosition)', $failures, $checks);
+    assert_true($args['colActionPower'] === 1, 'the column action (recruit) has power 1 (1 Patrician, no Emperor)', $failures, $checks);
+    assert_true($args['rowActionPower'] === 1, 'the row action (race) has power 1 (1 Patrician, no Emperor)', $failures, $checks);
+
+    // The Emperor in the column adds +1 to the column action's power (and only
+    // that action — the row-0 action does not see an Emperor in row 0).
+    $g = make_game();
+    Table::$forumAction = canonicalForum();
+    $g->placePatrician(1, 0, 0);
+    Table::$emperorPlacement = [['round' => 1, 'grid_x' => 0, 'grid_y' => 1]]; // column 0, row 1
+    make_turn($g, 'action-recruit', 'action-race');
+    $args = (new ForumTurn($g))->getArgs();
+    assert_true($args['colActionPower'] === 2, 'the Emperor in column 0 adds +1 to the column action (power 2)', $failures, $checks);
+    assert_true($args['rowActionPower'] === 1, 'the Emperor in column 0 does not add to the row-0 action (power 1)', $failures, $checks);
+
+    // Before a Patrician is placed (an empty turn), there is no Patrician and no
+    // power (the action ids are null).
+    $g = make_game();
+    Table::$forumAction = canonicalForum();
+    $args = (new ForumTurn($g))->getArgs();
+    assert_true($args['patrician'] === null, 'an empty turn has no Patrician', $failures, $checks);
+    assert_true($args['colActionPower'] === null, 'an empty turn has no column-action power', $failures, $checks);
+    assert_true($args['rowActionPower'] === null, 'an empty turn has no row-action power', $failures, $checks);
+
+    // The action sub-state's getArgs carries the Patrician + the active action's
+    // power, so the front end keeps the Patrician visible while the action is
+    // performed (and shows its power). Enter the recruit action (marks it active),
+    // then read the sub-state's args.
+    $g = make_game();
+    Table::$forumAction = canonicalForum();
+    $g->placePatrician(1, 0, 0);
+    make_turn($g, 'action-recruit', 'action-race');
+    (new ForumTurn($g))->actPerformAction('action-recruit', 1);
+    $cell = ForumArea::emperorGridPosition(0, 0);
+    $args = (new TradeAction($g))->getArgs();
+    assert_true($args['actionId'] === 'action-recruit', 'the sub-state getArgs carries the active action id', $failures, $checks);
+    assert_true($args['playerId'] === 1, 'the sub-state getArgs carries the acting player', $failures, $checks);
+    assert_true($args['power'] === 1, 'the sub-state getArgs carries the active action power (1)', $failures, $checks);
+    assert_true($args['patrician'] !== null && $args['patrician']['col'] === 0 && $args['patrician']['row'] === 0, 'the sub-state getArgs carries the placed Patrician (0,0)', $failures, $checks);
+    assert_true($args['patrician']['left'] === $cell['x'] && $args['patrician']['top'] === $cell['y'], 'the sub-state getArgs carries the Patrician board coords', $failures, $checks);
 
     // -----------------------------------------------------------------------
     // Summary

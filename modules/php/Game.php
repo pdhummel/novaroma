@@ -948,6 +948,32 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
+     * The power of an action for a player, or null when it cannot be computed —
+     * the action is not a Forum action (its slot is unknown) or the player is
+     * unknown (0 / null). A safe wrapper over {@see self::actionPower} (which
+     * throws for an action id not on the Forum) for callers that render an
+     * optional power label, e.g. the "Trade (2)" action buttons / the action
+     * sub-state title. Before a Patrician is placed the action ids are null, so
+     * the power is null too.
+     *
+     * @param int|null    $playerId the player whose power is computed (null / 0 -> null)
+     * @param string|null $actionId the action id, e.g. "action-trade" (null -> null)
+     * @return int|null the power 0..3, or null when the action / player is unknown
+     */
+    public function actionPowerOrNull(?int $playerId, ?string $actionId): ?int
+    {
+        if ($playerId === null || $playerId <= 0 || $actionId === null) {
+            return null;
+        }
+        // actionPower throws for an action id not on the Forum; guard so a
+        // rendering caller never has to (e.g. a slot that is somehow unfilled).
+        if ($this->getSlotForAction($actionId) === null) {
+            return null;
+        }
+        return $this->actionPower($playerId, $actionId);
+    }
+
+    /**
      * The number of a player's Patricians (kind = 1) in a Forum line this round.
      * A column line counts Patricians with `col = $index`; a row line counts
      * `row = $index`. Legionnaires (kind = 2) are excluded — they give no power.
