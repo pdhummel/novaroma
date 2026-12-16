@@ -206,21 +206,25 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
-     * Setup the Follower draw deck and deal the starting hands at game start.
+     * Setup the Follower draw deck, the Follower Offer and the starting hands at
+     * game start (rulebook setup steps 8 + 18).
      *
      * All 40 Follower Cards are shuffled (buildRandomFollowerOrder) and the full
-     * order is persisted (follower_deck, top first) so the game can draw from the
-     * top as the Recruit action and the Follower offer refill take place. Each
-     * player is also dealt their starting hand (rulebook setup step 18: 2 cards
-     * each from the top of the deck, in player order) — folded into the SAME
-     * INSERT as the draw deck, so the whole initial follower_deck state (draw
-     * deck + hands) is one atomic write. Cards not dealt stay in the deck
-     * (location = 'deck', owner 0, face-up).
+     * order is persisted (follower_deck, top first) so the game can draw from it
+     * as the Recruit action and the Follower offer refill take place. From the
+     * top of that shuffled order:
+     *   - the top OFFER_SIZE (4) cards are placed face up in the Follower Offer
+     *     (followerOffer, location = 'offer', slot 0-3);
+     *   - the next 2 cards per player are dealt as each player's starting hand
+     *     (startingHandDeal at offset OFFER_SIZE, location = 'hand');
+     *   - the rest stay in the draw deck (location = 'deck', owner 0, face-up).
+     * All three are folded into the SAME INSERT, so the whole initial
+     * follower_deck state (offer + draw deck + hands) is one atomic write.
      *
      * This mirrors setupEmperorStack (the whole shuffled order is persisted, top
      * first) and setupForumArea (a count guard fails loudly rather than persist
-     * a broken deck). The card catalog, the deal plan and the SQL VALUES list
-     * come from FollowerCards (single source of truth).
+     * a broken deck). The card catalog, the offer, the deal plan and the SQL
+     * VALUES list all come from FollowerCards (single source of truth).
      *
      * @param array<int, int> $playerIds the players to deal to (in any order;
      *   they are sorted ascending for a deterministic deal)
@@ -243,16 +247,21 @@ class Game extends \Bga\GameFramework\Table
             );
         }
 
+        // The Follower Offer (rulebook setup step 8): the top OFFER_SIZE (4)
+        // cards, face up, in the 4 offer slots.
+        $offer = FollowerCards::followerOffer($order);
+
         // Deal each player their starting hand (rulebook setup step 18): 2 cards
-        // each from the top of the shuffled deck, in ascending player order.
+        // each, from the top of the draw deck (which starts just below the
+        // offer), in ascending player order.
         $playerIds = array_values(array_map('intval', $playerIds));
         sort($playerIds);
-        $deal = FollowerCards::startingHandDeal($order, $playerIds);
+        $deal = FollowerCards::startingHandDeal($order, $playerIds, FollowerCards::OFFER_SIZE);
 
         static::DbQuery(
             sprintf(
                 "INSERT INTO follower_deck (deck_position, follower_id_str, follower_name, type, bg_pos_x, bg_pos_y, location, owner_player_id, location_arg) VALUES %s",
-                FollowerCards::buildFollowerDeckInsertValues($placement, $deal)
+                FollowerCards::buildFollowerDeckInsertValues($placement, $deal, $offer)
             )
         );
     }

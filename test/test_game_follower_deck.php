@@ -251,9 +251,10 @@ namespace {
     $g = make_game();
     $m = new ReflectionMethod(Game::class, 'setupFollowerDeck');
     $m->setAccessible(true);
-    // Deal a 4-player game (rulebook setup step 18): 2 cards each into 4 hands,
-    // 32 left in the draw deck. (Single-wrap: invoke passes this array as the one
-    // $playerIds argument, like the setupNewGame invoke in section [2].)
+    // A 4-player game: the top 4 cards are the Follower Offer (step 8), 2 cards
+    // each are dealt to the 4 hands (step 18), and the remaining 28 stay in the
+    // draw deck. (Single-wrap: invoke passes this array as the one $playerIds
+    // argument, like the setupNewGame invoke in section [2].)
     $m->invoke($g, [10, 20, 30, 40]);
 
     assert_true(count(Table::$queries) === 1, 'setupFollowerDeck issues exactly one DbQuery', $failures, $checks);
@@ -331,15 +332,13 @@ namespace {
     sort($positions);
     assert_true($positions === range(0, FollowerCards::TOTAL - 1), 'deck_position runs 0..39 (one per card)', $failures, $checks);
 
-    // The starting-hand deal (rulebook setup step 18): each of the 4 players is
-    // dealt 2 cards (location 'hand', their owner, slot 0/1); the remaining 32
-    // stay in the draw deck (location 'deck', owner 0, arg 0).
-    assert_true(
-        $handCount === FollowerCards::START_IN_HAND * 4,
-        "the deal INSERT has START_IN_HAND * 4 hand rows (got $handCount)",
-        $failures,
-        $checks
-    );
+    // The Follower Offer (step 8) + the starting-hand deal (step 18): the top
+    // OFFER_SIZE (4) cards are the offer (location 'offer', owner 0, slot 0-3);
+    // each of the 4 players is then dealt 2 cards (location 'hand', their owner,
+    // slot 0/1); the remaining 28 stay in the draw deck (location 'deck', owner
+    // 0, arg 0).
+    $offerCount = 0;
+    $offerSlots = [];
     $dealOk = true;
     $byPlayer = [10 => [], 20 => [], 30 => [], 40 => []];
     $deckCount = 0;
@@ -355,6 +354,16 @@ namespace {
             } else {
                 $byPlayer[$owner][] = $slot;
             }
+        } elseif ($location === "'offer'") {
+            // An offer card: owner 0, slot 0-3 (the offer position).
+            $slot = (int) ($fields[8] ?? -1);
+            if ((int) ($fields[7] ?? -1) !== 0 || $slot < 0 || $slot >= FollowerCards::OFFER_SIZE) {
+                $dealOk = false;
+                $failures[] = "offer row is not owner 0 / slot 0-3: " . $t;
+            } else {
+                $offerSlots[] = $slot;
+            }
+            $offerCount++;
         } elseif ($location === "'deck'") {
             if ((int) ($fields[7] ?? -1) !== 0 || (int) ($fields[8] ?? -1) !== 0) {
                 $dealOk = false;
@@ -363,10 +372,31 @@ namespace {
             $deckCount++;
         } else {
             $dealOk = false;
-            $failures[] = "tuple has neither hand nor deck location: $location";
+            $failures[] = "tuple has an unexpected location: $location";
         }
     }
-    assert_true($dealOk, 'every tuple is a hand row (owner + slot) or a deck row (owner 0 / arg 0)', $failures, $checks);
+    assert_true($dealOk, 'every tuple is an offer / hand row (owner + slot) or a deck row (owner 0 / arg 0)', $failures, $checks);
+    // The Follower Offer: exactly OFFER_SIZE (4) cards, one per slot 0-3.
+    sort($offerSlots);
+    assert_true(
+        $offerCount === FollowerCards::OFFER_SIZE,
+        "the offer INSERT has OFFER_SIZE offer rows (got $offerCount)",
+        $failures,
+        $checks
+    );
+    assert_true(
+        $offerSlots === range(0, FollowerCards::OFFER_SIZE - 1),
+        'the offer fills slots 0-' . (FollowerCards::OFFER_SIZE - 1) . ' exactly once',
+        $failures,
+        $checks
+    );
+    // The starting-hand deal: each of the 4 players is dealt 2 cards (slots 0/1).
+    assert_true(
+        $handCount === FollowerCards::START_IN_HAND * 4,
+        "the deal INSERT has START_IN_HAND * 4 hand rows (got $handCount)",
+        $failures,
+        $checks
+    );
     $eachPlayer = true;
     foreach ($byPlayer as $owner => $slots) {
         sort($slots);
@@ -376,9 +406,10 @@ namespace {
         }
     }
     assert_true($eachPlayer, 'each of the 4 players is dealt exactly START_IN_HAND cards (slots 0/1)', $failures, $checks);
+    // The offer + hands are taken off the top; the rest stay in the draw deck.
     assert_true(
-        $deckCount === FollowerCards::TOTAL - FollowerCards::START_IN_HAND * 4,
-        'the remaining cards stay in the draw deck',
+        $deckCount === FollowerCards::TOTAL - FollowerCards::OFFER_SIZE - FollowerCards::START_IN_HAND * 4,
+        'the remaining cards stay in the draw deck (after the offer + hands)',
         $failures,
         $checks
     );

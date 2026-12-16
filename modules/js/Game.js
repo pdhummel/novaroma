@@ -1008,6 +1008,13 @@ export class Game {
         // the "patricianPlaced" notification.
         this.setupForumPlacements();
 
+        // Set up the Follower Offer (4 face-up cards in the bottom-left slots)
+        // and the face-down draw-deck pile above it. A persistent board layer,
+        // like the action tiles and the Emperor figure. TODO (Recruit action,
+        // later): make the offer clickable and the deck drawable, and re-render
+        // via a "followerMoved" notification after a Recruit / offer refill.
+        this.setupFollowerOffer();
+
         // Setup game notifications to handle (see "setupNotifications" method below)
         this.setupNotifications();
 
@@ -1718,6 +1725,40 @@ export class Game {
      */
     static FOLLOWER_HIDDEN_ID = 'follower-hidden';
 
+    // ---- Follower Offer + draw-deck geometry (main board, bottom-left) -------
+    //
+    // The Follower Offer (rulebook setup step 8) is 4 face-up cards in the 4
+    // fixed slots printed at the bottom-left of the main board, and the Follower
+    // draw deck is the face-down pile shown just above and to the left of it.
+    //
+    // The SLOTS are a fixed part of the printed board (NOT shuffled — only WHICH
+    // card sits in each slot is random, decided by the backend
+    // FollowerCards::followerOffer and sent in gamedatas.followerDeck as
+    // location = "offer"), so their positions are constants here, exactly like the
+    // player-board resource slots (GOOD_COLUMN_X / INFLUENCE_TRACK_*). Positions
+    // are % of the square #nr-board (2048x2048), measured from the slot outlines.
+    // Measured slot centres x = [13.38, 25.15, 37.01, 48.83], y = 84.30; a slot is
+    // 10.74% wide x 14.99% tall (aspect 993/1386, the card's natural size).
+    /** Top of the offer band, % of the board (left/top corner of a slot). */
+    static FOLLOWER_OFFER_TOP = 76.81;
+    /** Height of an offer slot, % of the board. */
+    static FOLLOWER_OFFER_HEIGHT = 14.99;
+    /** Width of an offer slot, % of the board. */
+    static FOLLOWER_OFFER_WIDTH = 10.74;
+    /**
+     * The left edge of each of the 4 offer slots, % of the board (slot 0 =
+     * leftmost). The 4 slots share the same top/width/height above; only the
+     * left edge differs.
+     *
+     * @type {number[]}
+     */
+    static FOLLOWER_OFFER_LEFT = [8.01, 19.78, 31.62, 43.46];
+    /**
+     * The draw-deck pile is drawn a little smaller than an offer card (a single
+     * img/follower-card-back.png). 0.85 = "a little smaller".
+     */
+    static FOLLOWER_DECK_SCALE = 0.85;
+
     /**
      * Build the Follower area for one player: the private "hand" card back at
      * the far left, with the public Follower row (the played cards) to its
@@ -1802,6 +1843,153 @@ export class Game {
     }
 
     /**
+     * The Follower Offer cards (location = "offer"), ordered by their offer slot
+     * (locationArg 0-3, left to right). The offer is PUBLIC to every player, so
+     * (unlike a hand) every viewer sees every offer card's face.
+     *
+     * @returns {FollowerDeckCard[]}
+     */
+    followerOfferCards() {
+        const deck = (this.gamedatas && this.gamedatas.followerDeck) || [];
+        return deck
+            .filter((c) => c.location === 'offer')
+            .sort((a, b) => Number(a.locationArg) - Number(b.locationArg));
+    }
+
+    /**
+     * The number of cards in the Follower draw deck (location = "deck") — the
+     * face-down pile shown above the offer. This is the count badge on the deck
+     * pile and its hover text; the Recruit action (a later step) will draw from
+     * it.
+     *
+     * @returns {number}
+     */
+    followerDeckCount() {
+        const deck = (this.gamedatas && this.gamedatas.followerDeck) || [];
+        return deck.filter((c) => c.location === 'deck').length;
+    }
+
+    // ---- Follower Offer + draw-deck pile (main board, bottom-left) ----------
+    //
+    // Rendered on the main board (#nr-board), a persistent board layer like the
+    // action tiles and the Emperor figure: drawn once in setup() and (in a later
+    // step) kept in sync live.
+    //
+    //   - renderFollowerOffer: the 4 face-up offer cards (gamedatas.followerDeck,
+    //     location = "offer") placed in the 4 fixed slots at the bottom-left of
+    //     the board (FOLLOWER_OFFER_* geometry). Each card's FACE comes from the
+    //     backend (which card, via its sprite cell); the slot POSITION is a fixed
+    //     part of the printed board (a constant here).
+    //   - renderFollowerDeck: the face-down draw-deck pile (a single
+    //     img/follower-card-back.png) shown above and to the left of the offer,
+    //     scaled a little smaller (FOLLOWER_DECK_SCALE), with a count badge.
+    //
+    // TODO (Recruit action, a later step): make the offer cards clickable (a
+    // player may take an offer card into their hand at their power level) and the
+    // deck drawable, and add a "followerMoved" notification to re-render the
+    // offer / deck (and the affected player's row/hand) after a Recruit. The
+    // Follower-offer refill (per turn / per round) is also a later step.
+
+    /**
+     * Set up the Follower Offer (4 face-up cards) and the face-down draw-deck
+     * pile on the main board, from gamedatas.followerDeck. Idempotent (each
+     * render clears its own elements first), so a setup re-run does not duplicate
+     * them. Mirrors setupEmperorStack / setupForumPlacements.
+     */
+    setupFollowerOffer() {
+        this.renderFollowerOffer();
+        this.renderFollowerDeck();
+    }
+
+    /**
+     * Render the 4 face-up Follower Offer cards in the 4 fixed slots at the
+     * bottom-left of the main board (#nr-board). Each card's face (the
+     * img/follower-cards.jpg sprite cell) comes from the backend
+     * (gamedatas.followerDeck, location = "offer", sorted by offer slot); the
+     * slot position (FOLLOWER_OFFER_*) is a fixed part of the printed board.
+     * Idempotent: any previously rendered offer cards are removed first, so a
+     * setup re-run (or a future "followerMoved" notification) does not leave a
+     * stale card behind.
+     *
+     * TODO (Recruit action, later): make these cards clickable.
+     */
+    renderFollowerOffer() {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return;
+        }
+        // Idempotent: clear any previously rendered offer cards first.
+        board.querySelectorAll('.nr-follower-offer-card').forEach((el) => el.remove());
+
+        // Map each offer card to its slot by locationArg (0-3, left to right).
+        const bySlot = new Map();
+        this.followerOfferCards().forEach((card) => bySlot.set(Number(card.locationArg), card));
+
+        Game.FOLLOWER_OFFER_LEFT.forEach((left, slot) => {
+            const card = bySlot.get(slot);
+            if (!card) {
+                // An empty slot (should not happen at game start, where the offer
+                // is always full); skipped defensively.
+                return;
+            }
+            const el = this.createFollowerCard(card, 'nr-follower-offer-card');
+            el.dataset.slot = String(slot);
+            // Position the card in its slot (a fixed part of the printed board).
+            el.style.left = `${left}%`;
+            el.style.top = `${Game.FOLLOWER_OFFER_TOP}%`;
+            el.style.width = `${Game.FOLLOWER_OFFER_WIDTH}%`;
+            el.style.height = `${Game.FOLLOWER_OFFER_HEIGHT}%`;
+            board.appendChild(el);
+        });
+    }
+
+    /**
+     * Render the face-down Follower draw-deck pile (a single
+     * img/follower-card-back.png) just above and to the left of the offer, scaled
+     * a little smaller (FOLLOWER_DECK_SCALE). A count badge shows how many cards
+     * remain (followerDeckCount); the hover text spells it out. The pile is a
+     * display-only face-down stack for now (like the Emperor stack back); the
+     * Recruit action (a later step) will draw from it.
+     *
+     * Idempotent: the previous deck element (id "nr-follower-deck") is removed
+     * first, so a setup re-run does not leave a stale pile behind.
+     *
+     * TODO (Recruit action, later): drawing from this deck.
+     */
+    renderFollowerDeck() {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return;
+        }
+        document.getElementById('nr-follower-deck')?.remove();
+
+        const count = this.followerDeckCount();
+        // The pile is a little smaller than an offer card; aligned with the
+        // offer's left edge and placed just above it (its bottom touches the
+        // offer's top).
+        const deckW = Game.FOLLOWER_OFFER_WIDTH * Game.FOLLOWER_DECK_SCALE;
+        const deckH = Game.FOLLOWER_OFFER_HEIGHT * Game.FOLLOWER_DECK_SCALE;
+
+        const el = document.createElement('div');
+        el.id = 'nr-follower-deck';
+        el.className = 'nr-follower-deck';
+        el.dataset.count = String(count);
+        el.style.left = `${Game.FOLLOWER_OFFER_LEFT[0]}%`;
+        el.style.top = `${Game.FOLLOWER_OFFER_TOP - deckH}%`;
+        el.style.width = `${deckW}%`;
+        el.style.height = `${deckH}%`;
+        el.title = `Follower deck: ${count} ${count === 1 ? 'card' : 'cards'}`;
+
+        // The count badge (top-right corner, like the hand count badge).
+        const badge = document.createElement('span');
+        badge.className = 'nr-follower-deck-count';
+        badge.textContent = String(count);
+        el.appendChild(badge);
+
+        board.appendChild(el);
+    }
+
+    /**
      * Build a single Follower Card face (a cell of the img/follower-cards.jpg
      * 9x5 sprite). The sprite cell (background-position) comes from the backend
      * (bgPosX/bgPosY); the name is a hover title and a small label at the card
@@ -1810,19 +1998,26 @@ export class Game {
      * is never rendered as a face — the callers never pass one, and this guard is
      * defensive.
      *
+     * The `className` selects the sizing context (the default is the row/hand
+     * card, .nr-follower-card, sized in px; the Follower Offer passes
+     * .nr-follower-offer-card, sized in % of the main board). The face art and the
+     * name label are identical in both contexts.
+     *
      * @param {FollowerDeckCard} card
-     * @returns {HTMLElement} the .nr-follower-card element
+     * @param {string} [className] the card element's class (default
+     *   "nr-follower-card")
+     * @returns {HTMLElement} the follower card face element
      */
-    createFollowerCard(card) {
+    createFollowerCard(card, className = 'nr-follower-card') {
         if (card.id === Game.FOLLOWER_HIDDEN_ID) {
             // Defensive: a hidden card is never shown as a face.
             const el = document.createElement('div');
-            el.className = 'nr-follower-card nr-follower-card-hidden';
+            el.className = `${className} nr-follower-card-hidden`;
             return el;
         }
 
         const el = document.createElement('div');
-        el.className = 'nr-follower-card';
+        el.className = className;
         el.dataset.cardId = card.id;
         el.dataset.cardType = card.type;
         el.title = card.name;

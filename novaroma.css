@@ -1070,4 +1070,96 @@
     text-align: center;
 }
 
+/* ============ Follower Offer + draw-deck pile (main board, bottom-left) ====
+ *
+ * Rendered on the main board (#nr-board) by Game.js setupFollowerOffer: the 4
+ * face-up Follower Offer cards (renderFollowerOffer, .nr-follower-offer-card) in
+ * the 4 fixed slots printed at the bottom-left of the board, and the face-down
+ * Follower draw-deck pile (renderFollowerDeck, .nr-follower-deck) just above and
+ * to the left of the offer.
+ *
+ * Both are absolute children of #nr-board (position: relative), so their
+ * left/top/width/height are % of the square board — applied INLINE by the render
+ * methods from the Game.FOLLOWER_OFFER_* / Game.FOLLOWER_DECK_SCALE constants
+ * (the single source of truth for the slot/pile geometry, like the action tiles
+ * and the player-board resource slots). The offer card FACE comes from the
+ * backend (gamedatas.followerDeck, location = "offer"; the img/follower-cards.jpg
+ * sprite cell is the inline background-position); the deck pile is the single
+ * img/follower-card-back.png (background-size 100% 100%).
+ *
+ * TODO (Recruit action, later): the offer cards become clickable (a player takes
+ * an offer card into their hand at their power level) and the deck drawable; a
+ * "followerMoved" notification would re-render them after a Recruit / offer
+ * refill. For now they are display-only (cursor: default).
+ */
+
+/* A face-up Follower Offer card (a cell of the img/follower-cards.jpg 9x5
+ * sprite), sized in % of the board and positioned in its fixed slot by the
+ * inline styles. The face art is identical to a row card; only the size differs. */
+.nr-follower-offer-card {
+    position: absolute;
+    background-image: url('img/follower-cards.jpg');
+    background-size: 900% 500%;   /* 9 columns x 100%, 5 rows x 100% */
+    background-repeat: no-repeat;
+    border-radius: 3px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+    cursor: default;
+}
+
+/* Hover: lift + brighten the offer card (it is a real card the player will take). */
+.nr-follower-offer-card:hover {
+    filter: brightness(1.08);
+    box-shadow: 0 3px 8px rgba(0, 0, 0, 0.65);
+    z-index: 5;
+}
+
+/* The name label at the bottom of an offer card (a touch larger than the row
+ * card's, since an offer card is bigger on the board). */
+.nr-follower-offer-card .nr-follower-card-name {
+    font-size: 11px;
+    padding: 2px 3px;
+}
+
+/* The face-down Follower draw-deck pile: a single img/follower-card-back.png,
+ * shown just above and to the left of the offer, scaled a little smaller
+ * (Game.FOLLOWER_DECK_SCALE, applied inline). A display-only pile for now (the
+ * Recruit action, later, draws from it); the count badge shows how many remain. */
+.nr-follower-deck {
+    position: absolute;
+    background-image: url('img/follower-card-back.png');
+    background-size: 100% 100%;
+    background-repeat: no-repeat;
+    border-radius: 3px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+    cursor: default;
+    z-index: 1;
+}
+
+/* Hover: a faint lift so the pile reads as a clickable-able stack (later). */
+.nr-follower-deck:hover {
+    filter: brightness(1.06);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.7);
+}
+
+/* The deck count badge (top-right corner, like the hand count badge): how many
+ * cards remain in the face-down draw deck. */
+.nr-follower-deck-count {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 3px;
+    border-radius: 8px;
+    background: rgba(26, 22, 34, 0.9);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85), 0 1px 2px rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font: 700 11px/1 system-ui, sans-serif;
+    pointer-events: none;
+}
+
 

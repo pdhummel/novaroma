@@ -751,35 +751,77 @@ class FollowerCards
     }
 
     /**
-     * Plan the starting-hand deal (rulebook setup step 18): deal each player
-     * START_IN_HAND Follower Cards from the top of the shuffled draw deck
-     * (deck_position 0 = top), going around the table in player order. The
-     * remaining cards stay in the draw deck (for the Recruit action and the
-     * Follower-offer refills).
+     * Plan the Follower Offer (rulebook setup step 8): the top OFFER_SIZE cards
+     * of the shuffled deck are placed face up in the 4 offer slots (slot 0-3,
+     * left to right). The offer is PUBLIC to all players. The remaining cards
+     * (positions OFFER_SIZE .. TOTAL-1) form the draw deck, from which the
+     * starting hands are dealt (startingHandDeal, at offset OFFER_SIZE) and the
+     * Recruit action draws.
      *
      * It is a pure function (no DB): given the shuffled deck order (top first, so
-     * the list index IS the deck_position) and the players in deal order (ascending
-     * id), it returns one entry per dealt card, each carrying its deck position,
-     * card id, the owning player, and the hand index (0-based slot in that player's
-     * hand, which the front end sorts on). The caller (Game::setupFollowerDeck)
-     * folds this into the follower_deck INSERT, so the whole initial state (draw
-     * deck + hands) is one atomic write.
+     * the list index IS the deck_position), it returns one entry per offer card,
+     * each carrying its deck position, card id, and the offer slot (location_arg)
+     * it fills. The caller (Game::setupFollowerDeck) folds this into the
+     * follower_deck INSERT, so the whole initial state (offer + draw deck +
+     * hands) is one atomic write.
+     *
+     * @param array<int, string> $deckOrder shuffled deck ids, top first
+     *   (deck_position 0 = top; the list index is the deck_position)
+     * @return array<int, array{position: int, id: string, slot: int}>
+     */
+    public static function followerOffer(array $deckOrder): array
+    {
+        $offer = [];
+        for ($slot = 0; $slot < self::OFFER_SIZE; $slot++) {
+            $position = $slot;
+            if (!isset($deckOrder[$position])) {
+                // Out of cards (defensive: OFFER_SIZE must be <= TOTAL; this
+                // guards a misconfigured game rather than building a short offer).
+                break;
+            }
+            $offer[] = [
+                'position' => $position,
+                'id'       => (string) $deckOrder[$position],
+                'slot'     => $slot,
+            ];
+        }
+        return $offer;
+    }
+
+    /**
+     * Plan the starting-hand deal (rulebook setup step 18): deal each player
+     * START_IN_HAND Follower Cards from the draw deck, going around the table in
+     * player order. The deal starts at $offset into the shuffled deck so it can be
+     * placed AFTER the cards already taken off the top (the Follower Offer, which
+     * is the top OFFER_SIZE cards — see followerOffer). The cards below the deal
+     * stay in the draw deck (for the Recruit action and the Follower-offer
+     * refills).
+     *
+     * It is a pure function (no DB): given the shuffled deck order (top first, so
+     * the list index IS the deck_position), the players in deal order (ascending
+     * id), and the starting offset, it returns one entry per dealt card, each
+     * carrying its deck position, card id, the owning player, and the hand index
+     * (0-based slot in that player's hand, which the front end sorts on). The
+     * caller (Game::setupFollowerDeck) folds this into the follower_deck INSERT,
+     * so the whole initial state (draw deck + hands) is one atomic write.
      *
      * @param array<int, string> $deckOrder shuffled deck ids, top first
      *   (deck_position 0 = top; the list index is the deck_position)
      * @param array<int, int> $playerIds the players in deal order (ascending id)
+     * @param int $offset how many cards sit above the deal in the deck order
+     *   (the Follower Offer, OFFER_SIZE at game start); 0 deals from the very top
      * @return array<int, array{position: int, id: string, playerId: int, handIndex: int}>
      */
-    public static function startingHandDeal(array $deckOrder, array $playerIds): array
+    public static function startingHandDeal(array $deckOrder, array $playerIds, int $offset = 0): array
     {
         $deal = [];
-        $position = 0;
+        $position = $offset;
         foreach ($playerIds as $playerId) {
             for ($slot = 0; $slot < self::START_IN_HAND; $slot++) {
                 if (!isset($deckOrder[$position])) {
-                    // Out of cards to deal (defensive: START_IN_HAND * playerCount
-                    // must be <= TOTAL; this guards a misconfigured game rather than
-                    // silently dealing a short hand).
+                    // Out of cards to deal (defensive: OFFSET + START_IN_HAND *
+                    // playerCount must be <= TOTAL; this guards a misconfigured
+                    // game rather than silently dealing a short hand).
                     break 2;
                 }
                 $deal[] = [
@@ -796,38 +838,56 @@ class FollowerCards
 
     /**
      * Build the SQL VALUES list for the `follower_deck` table from a deck
-     * placement (followerDeckPlacement) plus an optional starting-hand deal
-     * (startingHandDeal): one 9-field tuple per card, in deck order.
+     * placement (followerDeckPlacement) plus the optional Follower Offer
+     * (followerOffer) and starting-hand deal (startingHandDeal): one 9-field
+     * tuple per card, in deck order.
      *
      * Column order MUST match the INSERT in Game::setupFollowerDeck():
      *   deck_position, follower_id_str, follower_name, type, bg_pos_x, bg_pos_y,
      *   location, owner_player_id, location_arg
-     * (facing is omitted; it defaults to 0 = face-up, correct for both a deck
-     * card and a card dealt into a hand). A card NOT in the deal is a draw-deck
-     * card (location = 'deck', owner_player_id = 0, location_arg = 0); a card in
-     * the deal is moved to its player's hand (location = 'hand', its owner, and
-     * its hand index).
+     * (facing is omitted; it defaults to 0 = face-up, correct for an offer card,
+     * a deck card, and a card dealt into a hand). A card NOT in the offer or the
+     * deal is a draw-deck card (location = 'deck', owner_player_id = 0,
+     * location_arg = 0); a card in the offer is face up in an offer slot
+     * (location = 'offer', owner_player_id = 0, location_arg = its slot 0-3); a
+     * card in the deal is moved to its player's hand (location = 'hand', its
+     * owner, and its hand index).
      *
      * @param array<int, array{position: int, id: string, name: string, type: string, bgPosX: float, bgPosY: float}> $placement
      * @param array<int, array{position: int, id: string, playerId: int, handIndex: int}> $deal the starting-hand deal (startingHandDeal); empty for a deck-only INSERT
-     * @return string e.g. "(0,'follower-translator','Translator','once_per_round',0,0,'hand',10,0),(...)"
+     * @param array<int, array{position: int, id: string, slot: int}> $offer the Follower Offer (followerOffer); empty for a deck-only / deal-only INSERT
+     * @return string e.g. "(0,'follower-translator','Translator','once_per_round',0,0,'offer',0,0),(...)"
      */
-    public static function buildFollowerDeckInsertValues(array $placement, array $deal = []): string
+    public static function buildFollowerDeckInsertValues(array $placement, array $deal = [], array $offer = []): string
     {
-        // Index the deal by deck position so each card can be marked hand/deck +
-        // owner + hand slot (see the column list above).
+        // Index the offer and the deal by deck position so each card can be
+        // marked offer / hand / deck + owner + slot (see the column list above).
+        // The offer is the top OFFER_SIZE cards; the deal starts just below it,
+        // so their positions never overlap (a hand position is never also an
+        // offer position).
         $byPos = [];
+        foreach ($offer as $entry) {
+            $byPos[(int) $entry['position']] = [
+                'location' => 'offer',
+                'owner'    => 0,
+                'arg'      => (int) $entry['slot'],
+            ];
+        }
         foreach ($deal as $entry) {
-            $byPos[(int) $entry['position']] = $entry;
+            $byPos[(int) $entry['position']] = [
+                'location' => 'hand',
+                'owner'    => (int) $entry['playerId'],
+                'arg'      => (int) $entry['handIndex'],
+            ];
         }
 
         $values = [];
         foreach ($placement as $p) {
             $pos = (int) $p['position'];
-            $dealt = $byPos[$pos] ?? null;
-            $location = $dealt !== null ? 'hand' : 'deck';
-            $owner = $dealt !== null ? (int) $dealt['playerId'] : 0;
-            $arg = $dealt !== null ? (int) $dealt['handIndex'] : 0;
+            $assigned = $byPos[$pos] ?? null;
+            $location = $assigned !== null ? $assigned['location'] : 'deck';
+            $owner = $assigned !== null ? (int) $assigned['owner'] : 0;
+            $arg = $assigned !== null ? (int) $assigned['arg'] : 0;
             $values[] = sprintf(
                 "(%d, '%s', '%s', '%s', %s, %s, '%s', %d, %d)",
                 $pos,
