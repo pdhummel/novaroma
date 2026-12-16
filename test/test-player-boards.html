@@ -372,8 +372,10 @@ function renderFollowerArea(playerId) {
     const area = document.createElement('div');
     area.className = 'nr-follower-area';
     area.dataset.playerId = String(playerId);
-    area.appendChild(renderFollowerRow(playerId));
+    // The private "hand" card back at the far left, then the public Follower row
+    // to its right (mirror of Game.js renderFollowerArea).
     area.appendChild(renderFollowerHandBack(playerId));
+    area.appendChild(renderFollowerRow(playerId));
     return area;
 }
 

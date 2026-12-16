@@ -467,19 +467,22 @@ for ($i = 0; $i < count($deck); $i++) {
 assert_true($deckOk, 'followerDeckPlacement positions and sprite cells are correct', $failures, $checks);
 assert_true(count($deckIds) === count(array_unique($deckIds)), 'followerDeckPlacement ids are unique', $failures, $checks);
 
-// buildFollowerDeckInsertValues: one 6-field tuple per card, in deck order:
-//   (deck_position, follower_id_str, follower_name, type, bg_pos_x, bg_pos_y)
+// buildFollowerDeckInsertValues: one 9-field tuple per card, in deck order:
+//   (deck_position, follower_id_str, follower_name, type, bg_pos_x, bg_pos_y,
+//    location, owner_player_id, location_arg)
+// With no deal, every card is a draw-deck card (location 'deck', owner 0, arg 0).
 $sql = FollowerCards::buildFollowerDeckInsertValues($deck);
 $tuples = preg_match_all("/\(([^()]*)\)/", $sql, $m) ? $m[1] : [];
 assert_true(count($tuples) === 40, "deck SQL has one tuple per card (got " . count($tuples) . ")", $failures, $checks);
 $tupOk = true;
 foreach ($tuples as $idx => $tuple) {
     $fields = explode(", ", $tuple);
-    if (count($fields) !== 6) {
+    if (count($fields) !== 9) {
         $tupOk = false;
-        $failures[] = "deck tuple #$idx has " . count($fields) . " fields, expected 6";
+        $failures[] = "deck tuple #$idx has " . count($fields) . " fields, expected 9";
         continue;
     }
+    // field 0: deck_position (integer).
     if (!preg_match("/^-?\d+$/", $fields[0])) {
         $tupOk = false;
         $failures[] = "deck tuple #$idx deck_position not integer";
@@ -498,8 +501,24 @@ foreach ($tuples as $idx => $tuple) {
             $failures[] = "deck tuple #$idx field $f not a number";
         }
     }
+    // field 6: location (a quoted location; 'deck' here, since there is no deal).
+    if (!preg_match("/^'(deck|offer|hand|row|discard)'$/", $fields[6]) || $fields[6] !== "'deck'") {
+        $tupOk = false;
+        $failures[] = "deck tuple #$idx location is " . $fields[6] . ", expected 'deck' (no deal)";
+    }
+    // fields 7-8: owner_player_id and location_arg (integers, 0/0 with no deal).
+    for ($f = 7; $f <= 8; $f++) {
+        if (!preg_match("/^-?\d+$/", $fields[$f])) {
+            $tupOk = false;
+            $failures[] = "deck tuple #$idx field $f not an integer";
+        }
+    }
+    if ($fields[7] !== "0" || $fields[8] !== "0") {
+        $tupOk = false;
+        $failures[] = "deck tuple #$idx owner/arg are " . $fields[7] . "/" . $fields[8] . ", expected 0/0 (no deal)";
+    }
 }
-assert_true($tupOk, 'every deck tuple has 6 well-typed values in INSERT column order', $failures, $checks);
+assert_true($tupOk, 'every deck tuple has 9 well-typed values in INSERT column order', $failures, $checks);
 assert_true(str_starts_with($sql, "(") && str_ends_with($sql, ")"), 'deck SQL starts with ( and ends with )', $failures, $checks);
 assert_true(!preg_match('/\d+\.\d{5,}/', $sql), 'no over-long float literals in deck SQL', $failures, $checks);
 // The SQL must reference every card id.
@@ -511,11 +530,17 @@ foreach (FollowerCards::CARDS as $c) {
 }
 assert_true($allRefs, 'deck SQL references every card id', $failures, $checks);
 
-// A single-card placement builds a well-formed 1-tuple.
+// A single-card placement (no deal) builds a well-formed 1-tuple, in the
+// 9-column order, with the draw-deck defaults (location 'deck', owner 0, arg 0).
 $one = FollowerCards::followerDeckPlacement(['follower-translator']);
 $oneSql = FollowerCards::buildFollowerDeckInsertValues($one);
 assert_true(substr_count($oneSql, "),(") + 1 === 1, 'single-card deck SQL has 1 tuple', $failures, $checks);
-assert_true(str_contains($oneSql, "(0, 'follower-translator', 'Translator', 'once_per_round', 0, 0)"), 'single-card tuple is well-formed: ' . $oneSql, $failures, $checks);
+assert_true(
+    $oneSql === "(0, 'follower-translator', 'Translator', 'once_per_round', 0, 0, 'deck', 0, 0)",
+    'single-card tuple is well-formed in 9-column order: ' . $oneSql
+    , $failures,
+    $checks
+);
 
 // An unknown id in the order throws (guards a corrupt shuffle).
 $throwsUnknown = true;
@@ -526,6 +551,84 @@ try {
     // expected
 }
 assert_true($throwsUnknown, 'followerDeckPlacement throws for an unknown id', $failures, $checks);
+
+// -----------------------------------------------------------------------
+// startingHandDeal + buildFollowerDeckInsertValues with a deal: deal
+// START_IN_HAND cards to each player from the top of the shuffled deck, in
+// player order, with the hand index (slot) per card; the dealt cards become
+// hand rows and the undealt cards stay in the deck.
+// -----------------------------------------------------------------------
+$dealOrder = array_map(static fn ($c) => $c['id'], FollowerCards::CARDS); // ids in deck order 0..39
+$dealPlayers = [10, 20, 30, 40];
+$deal = FollowerCards::startingHandDeal($dealOrder, $dealPlayers);
+assert_true(
+    count($deal) === FollowerCards::START_IN_HAND * count($dealPlayers),
+    'startingHandDeal deals START_IN_HAND * playerCount cards',
+    $failures,
+    $checks
+);
+$dealOk = true;
+foreach ($dealPlayers as $pi => $playerId) {
+    for ($slot = 0; $slot < FollowerCards::START_IN_HAND; $slot++) {
+        $i = $pi * FollowerCards::START_IN_HAND + $slot;
+        $entry = $deal[$i] ?? null;
+        if (
+            $entry === null
+            || (int) $entry['position'] !== $i
+            || $entry['id'] !== $dealOrder[$i]
+            || (int) $entry['playerId'] !== (int) $playerId
+            || (int) $entry['handIndex'] !== $slot
+        ) {
+            $dealOk = false;
+            $failures[] = "deal entry #$i is wrong: " . json_encode($entry);
+        }
+    }
+}
+assert_true($dealOk, 'startingHandDeal assigns the right card / owner / slot to each hand position', $failures, $checks);
+// The deal runs top-first and contiguous: positions 0..(START_IN_HAND * N - 1).
+$dealPositions = array_map(static fn ($e) => (int) $e['position'], $deal);
+assert_true(
+    $dealPositions === range(0, FollowerCards::START_IN_HAND * count($dealPlayers) - 1),
+    'the deal takes the top START_IN_HAND * N cards (contiguous positions 0..7)',
+    $failures,
+    $checks
+);
+// An out-of-cards deal is short, not fatal (guards a misconfigured game).
+$shortDeal = FollowerCards::startingHandDeal(['only-one-card'], [10, 20, 30, 40]);
+assert_true(count($shortDeal) === 1, 'startingHandDeal stops when the deck runs out (1 card for 4 players)', $failures, $checks);
+
+// buildFollowerDeckInsertValues with a deal: the dealt cards become hand rows
+// (location 'hand', the owner, the slot); the undealt cards stay in the deck
+// (location 'deck', owner 0, arg 0).
+$dealPlacement = FollowerCards::followerDeckPlacement($dealOrder);
+$dealSql = FollowerCards::buildFollowerDeckInsertValues($dealPlacement, $deal);
+$dealTuples = preg_match_all("/\(([^()]*)\)/", $dealSql, $m) ? $m[1] : [];
+assert_true(count($dealTuples) === FollowerCards::TOTAL, 'deal INSERT still has one tuple per card', $failures, $checks);
+$handCount = 0;
+$dealTuplesOk = true;
+$dealtCount = FollowerCards::START_IN_HAND * count($dealPlayers);
+foreach ($dealTuples as $tuple) {
+    $fields = explode(", ", $tuple);
+    if (count($fields) !== 9) {
+        $dealTuplesOk = false;
+        continue;
+    }
+    $pos = (int) $fields[0];
+    if ($pos < $dealtCount) {
+        // A dealt card: location 'hand', a real owner (10/20/30/40), a slot 0/1.
+        $handCount++;
+        if ($fields[6] !== "'hand'" || !preg_match("/^(10|20|30|40)$/", $fields[7]) || !preg_match("/^[01]$/", $fields[8])) {
+            $dealTuplesOk = false;
+            $failures[] = "deal tuple at pos $pos is not a proper hand row: " . $tuple;
+        }
+    } elseif ($fields[6] !== "'deck'" || $fields[7] !== "0" || $fields[8] !== "0") {
+        // An undealt card: stays in the deck (owner 0, arg 0).
+        $dealTuplesOk = false;
+        $failures[] = "undealt tuple at pos $pos is not deck/0/0: " . $tuple;
+    }
+}
+assert_true($dealTuplesOk, 'deal INSERT marks dealt cards as hands and the rest as deck', $failures, $checks);
+assert_true($handCount === $dealtCount, "the deal INSERT has START_IN_HAND * N hand rows (got $handCount)", $failures, $checks);
 
 // ---------------------------------------------------------------------------
 // Summary

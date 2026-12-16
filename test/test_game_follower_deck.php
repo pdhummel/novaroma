@@ -251,30 +251,38 @@ namespace {
     $g = make_game();
     $m = new ReflectionMethod(Game::class, 'setupFollowerDeck');
     $m->setAccessible(true);
-    $m->invoke($g);
+    // Deal a 4-player game (rulebook setup step 18): 2 cards each into 4 hands,
+    // 32 left in the draw deck. (Single-wrap: invoke passes this array as the one
+    // $playerIds argument, like the setupNewGame invoke in section [2].)
+    $m->invoke($g, [10, 20, 30, 40]);
 
     assert_true(count(Table::$queries) === 1, 'setupFollowerDeck issues exactly one DbQuery', $failures, $checks);
     $sql = (string)(Table::$queries[0] ?? '');
     assert_true((bool) preg_match('/INSERT INTO\s+`?follower_deck`?\s*\(/i', $sql), 'the query INSERTs into follower_deck', $failures, $checks);
     assert_true(
-        (bool) preg_match('/\(deck_position,\s*follower_id_str,\s*follower_name,\s*type,\s*bg_pos_x,\s*bg_pos_y\)/i', $sql),
-        'column list is (deck_position, follower_id_str, follower_name, type, bg_pos_x, bg_pos_y)',
+        (bool) preg_match(
+            '/\(deck_position,\s*follower_id_str,\s*follower_name,\s*type,\s*bg_pos_x,\s*bg_pos_y,\s*location,\s*owner_player_id,\s*location_arg\)/i',
+            $sql
+        ),
+        'column list is (deck_position, follower_id_str, follower_name, type, bg_pos_x, bg_pos_y, location, owner_player_id, location_arg)',
         $failures,
         $checks
     );
 
     // The first parenthesised group is the column list; the rest are the value
-    // tuples. Each value tuple has exactly 6 fields.
+    // tuples. Each value tuple has exactly 9 fields (the 6 deck fields + the 3
+    // lifecycle fields: location, owner_player_id, location_arg).
     $groups = preg_match_all('/\(([^()]*)\)/', $sql, $mm) ? $mm[1] : [];
     $valueTuples = array_slice($groups, 1);
     assert_true(count($valueTuples) === FollowerCards::TOTAL, 'one value tuple per card (40)', $failures, $checks);
 
     $tupleOk = true;
+    $handCount = 0;
     foreach ($valueTuples as $i => $t) {
         $fields = explode(", ", $t);
-        if (count($fields) !== 6) {
+        if (count($fields) !== 9) {
             $tupleOk = false;
-            $failures[] = "tuple #$i has " . count($fields) . " fields, expected 6";
+            $failures[] = "tuple #$i has " . count($fields) . " fields, expected 9";
             continue;
         }
         // field 0: deck_position (integer); fields 1-3: quoted strings
@@ -292,8 +300,22 @@ namespace {
                 $tupleOk = false;
             }
         }
+        // field 6: location (a quoted location); fields 7-8: owner_player_id and
+        // location_arg (integers).
+        if (!preg_match("/^'(deck|offer|hand|row|discard)'$/", $fields[6])) {
+            $tupleOk = false;
+        }
+        for ($f = 7; $f <= 8; $f++) {
+            if (!preg_match('/^-?\d+$/', $fields[$f])) {
+                $tupleOk = false;
+            }
+        }
+        // Count the dealt (hand) cards for the deal assertions below.
+        if ($fields[6] === "'hand'") {
+            $handCount++;
+        }
     }
-    assert_true($tupleOk, 'every tuple has 6 well-typed values in column order', $failures, $checks);
+    assert_true($tupleOk, 'every tuple has 9 well-typed values in column order', $failures, $checks);
 
     // The INSERT references every one of the 40 card ids, and the deck_position
     // values run 0..39 (one per card, unique — matches the UNIQUE key).
@@ -308,6 +330,58 @@ namespace {
     $positions = array_map(static fn ($t) => (int) explode(", ", $t)[0], $valueTuples);
     sort($positions);
     assert_true($positions === range(0, FollowerCards::TOTAL - 1), 'deck_position runs 0..39 (one per card)', $failures, $checks);
+
+    // The starting-hand deal (rulebook setup step 18): each of the 4 players is
+    // dealt 2 cards (location 'hand', their owner, slot 0/1); the remaining 32
+    // stay in the draw deck (location 'deck', owner 0, arg 0).
+    assert_true(
+        $handCount === FollowerCards::START_IN_HAND * 4,
+        "the deal INSERT has START_IN_HAND * 4 hand rows (got $handCount)",
+        $failures,
+        $checks
+    );
+    $dealOk = true;
+    $byPlayer = [10 => [], 20 => [], 30 => [], 40 => []];
+    $deckCount = 0;
+    foreach ($valueTuples as $t) {
+        $fields = explode(", ", $t);
+        $location = $fields[6] ?? '';
+        if ($location === "'hand'") {
+            $owner = (int) ($fields[7] ?? 0);
+            $slot = (int) ($fields[8] ?? 0);
+            if (!isset($byPlayer[$owner]) || $slot < 0 || $slot >= FollowerCards::START_IN_HAND) {
+                $dealOk = false;
+                $failures[] = "hand row has a bad owner/slot: owner=$owner slot=$slot";
+            } else {
+                $byPlayer[$owner][] = $slot;
+            }
+        } elseif ($location === "'deck'") {
+            if ((int) ($fields[7] ?? -1) !== 0 || (int) ($fields[8] ?? -1) !== 0) {
+                $dealOk = false;
+                $failures[] = "deck row is not owner 0 / arg 0: " . $t;
+            }
+            $deckCount++;
+        } else {
+            $dealOk = false;
+            $failures[] = "tuple has neither hand nor deck location: $location";
+        }
+    }
+    assert_true($dealOk, 'every tuple is a hand row (owner + slot) or a deck row (owner 0 / arg 0)', $failures, $checks);
+    $eachPlayer = true;
+    foreach ($byPlayer as $owner => $slots) {
+        sort($slots);
+        if ($slots !== range(0, FollowerCards::START_IN_HAND - 1)) {
+            $eachPlayer = false;
+            $failures[] = "player $owner has slots " . json_encode($slots) . ', expected 0..' . (FollowerCards::START_IN_HAND - 1);
+        }
+    }
+    assert_true($eachPlayer, 'each of the 4 players is dealt exactly START_IN_HAND cards (slots 0/1)', $failures, $checks);
+    assert_true(
+        $deckCount === FollowerCards::TOTAL - FollowerCards::START_IN_HAND * 4,
+        'the remaining cards stay in the draw deck',
+        $failures,
+        $checks
+    );
 
     // -----------------------------------------------------------------------
     // 2. setupNewGame (integration): the follower_deck INSERT is issued at game

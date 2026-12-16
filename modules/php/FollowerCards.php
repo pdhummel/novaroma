@@ -751,29 +751,94 @@ class FollowerCards
     }
 
     /**
+     * Plan the starting-hand deal (rulebook setup step 18): deal each player
+     * START_IN_HAND Follower Cards from the top of the shuffled draw deck
+     * (deck_position 0 = top), going around the table in player order. The
+     * remaining cards stay in the draw deck (for the Recruit action and the
+     * Follower-offer refills).
+     *
+     * It is a pure function (no DB): given the shuffled deck order (top first, so
+     * the list index IS the deck_position) and the players in deal order (ascending
+     * id), it returns one entry per dealt card, each carrying its deck position,
+     * card id, the owning player, and the hand index (0-based slot in that player's
+     * hand, which the front end sorts on). The caller (Game::setupFollowerDeck)
+     * folds this into the follower_deck INSERT, so the whole initial state (draw
+     * deck + hands) is one atomic write.
+     *
+     * @param array<int, string> $deckOrder shuffled deck ids, top first
+     *   (deck_position 0 = top; the list index is the deck_position)
+     * @param array<int, int> $playerIds the players in deal order (ascending id)
+     * @return array<int, array{position: int, id: string, playerId: int, handIndex: int}>
+     */
+    public static function startingHandDeal(array $deckOrder, array $playerIds): array
+    {
+        $deal = [];
+        $position = 0;
+        foreach ($playerIds as $playerId) {
+            for ($slot = 0; $slot < self::START_IN_HAND; $slot++) {
+                if (!isset($deckOrder[$position])) {
+                    // Out of cards to deal (defensive: START_IN_HAND * playerCount
+                    // must be <= TOTAL; this guards a misconfigured game rather than
+                    // silently dealing a short hand).
+                    break 2;
+                }
+                $deal[] = [
+                    'position'  => $position,
+                    'id'        => (string) $deckOrder[$position],
+                    'playerId'  => (int) $playerId,
+                    'handIndex' => $slot,
+                ];
+                $position++;
+            }
+        }
+        return $deal;
+    }
+
+    /**
      * Build the SQL VALUES list for the `follower_deck` table from a deck
-     * placement (followerDeckPlacement): one tuple per card, in deck order.
+     * placement (followerDeckPlacement) plus an optional starting-hand deal
+     * (startingHandDeal): one 9-field tuple per card, in deck order.
      *
      * Column order MUST match the INSERT in Game::setupFollowerDeck():
-     *   deck_position, follower_id_str, follower_name, type, bg_pos_x, bg_pos_y
-     * (location/owner_player_id/facing are omitted; they default in the schema,
-     * so every card starts in the draw deck, face-up, unowned.)
+     *   deck_position, follower_id_str, follower_name, type, bg_pos_x, bg_pos_y,
+     *   location, owner_player_id, location_arg
+     * (facing is omitted; it defaults to 0 = face-up, correct for both a deck
+     * card and a card dealt into a hand). A card NOT in the deal is a draw-deck
+     * card (location = 'deck', owner_player_id = 0, location_arg = 0); a card in
+     * the deal is moved to its player's hand (location = 'hand', its owner, and
+     * its hand index).
      *
      * @param array<int, array{position: int, id: string, name: string, type: string, bgPosX: float, bgPosY: float}> $placement
-     * @return string e.g. "(0,'follower-translator','Translator','once_per_round',0,0),(...)"
+     * @param array<int, array{position: int, id: string, playerId: int, handIndex: int}> $deal the starting-hand deal (startingHandDeal); empty for a deck-only INSERT
+     * @return string e.g. "(0,'follower-translator','Translator','once_per_round',0,0,'hand',10,0),(...)"
      */
-    public static function buildFollowerDeckInsertValues(array $placement): string
+    public static function buildFollowerDeckInsertValues(array $placement, array $deal = []): string
     {
+        // Index the deal by deck position so each card can be marked hand/deck +
+        // owner + hand slot (see the column list above).
+        $byPos = [];
+        foreach ($deal as $entry) {
+            $byPos[(int) $entry['position']] = $entry;
+        }
+
         $values = [];
         foreach ($placement as $p) {
+            $pos = (int) $p['position'];
+            $dealt = $byPos[$pos] ?? null;
+            $location = $dealt !== null ? 'hand' : 'deck';
+            $owner = $dealt !== null ? (int) $dealt['playerId'] : 0;
+            $arg = $dealt !== null ? (int) $dealt['handIndex'] : 0;
             $values[] = sprintf(
-                "(%d, '%s', '%s', '%s', %s, %s)",
-                (int)$p['position'],
+                "(%d, '%s', '%s', '%s', %s, %s, '%s', %d, %d)",
+                $pos,
                 $p['id'],
                 $p['name'],
                 $p['type'],
                 self::num((float)$p['bgPosX']),
                 self::num((float)$p['bgPosY']),
+                $location,
+                $owner,
+                $arg,
             );
         }
         return implode(',', $values);

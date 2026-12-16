@@ -1444,7 +1444,7 @@ export class Game {
 
     /**
      * Build the DOM for one player's board: the player's name, then the player's
-     * Follower area (the public Follower row + the private "hand" card back, see
+     * Follower area (the private "hand" card back + the public Follower row, see
      * renderFollowerArea), then the coloured player-board art, with the player's
      * current resources (goods, influence, artisans, coins, achievements)
      * overlaid on the board's printed slots. The Follower area sits ABOVE the
@@ -1470,9 +1470,10 @@ export class Game {
         name.textContent = player.name;
         board.appendChild(name);
 
-        // The player's Follower row (the up-to-7 played cards, public) with the
-        // private "hand" card back next to it. It sits ABOVE the board art, so
-        // the row reads as the player's active Follower line (rulebook p.9).
+        // The player's Follower area: the private "hand" card back at the far
+        // left and the public Follower row (the up-to-7 played cards) to its
+        // right. It sits ABOVE the board art, so the row reads as the player's
+        // active Follower line (rulebook p.9).
         board.appendChild(this.renderFollowerArea(playerId));
 
         const art = document.createElement('div');
@@ -1691,7 +1692,8 @@ export class Game {
     //
     // Each player's Follower row (the up-to-7 played Follower Cards, public to
     // everyone) is rendered above their board art, with the private "hand" card
-    // back next to it (rulebook p.9). The hand is PRIVATE: the backend
+    // back at the far left and the row to its right (rulebook p.9). The hand is
+    // PRIVATE: the backend
     // (Game::getFollowerDeckState) blanks the identity of any hand card not
     // owned by the viewer, so a player only ever sees their OWN hand's faces.
     // The hand card back (img/follower-card-back.png, labelled "Hand") is the
@@ -1717,10 +1719,10 @@ export class Game {
     static FOLLOWER_HIDDEN_ID = 'follower-hidden';
 
     /**
-     * Build the Follower area for one player: the public Follower row (the
-     * played cards) with the private "hand" card back next to it. It is appended
-     * above the player's board art (see createPlayerBoard) so it reads as the
-     * player's active Follower line.
+     * Build the Follower area for one player: the private "hand" card back at
+     * the far left, with the public Follower row (the played cards) to its
+     * right. It is appended above the player's board art (see createPlayerBoard)
+     * so it reads as the player's active Follower line.
      *
      * @param {number} playerId the player whose Follower area to build
      * @returns {HTMLElement} the .nr-follower-area element
@@ -1730,11 +1732,11 @@ export class Game {
         area.className = 'nr-follower-area';
         area.dataset.playerId = String(playerId);
 
-        // The public Follower row (the played cards).
-        area.appendChild(this.renderFollowerRow(playerId));
-
-        // The private "hand" card back, next to the row.
+        // The private "hand" card back, at the far left of the area.
         area.appendChild(this.renderFollowerHandBack(playerId));
+
+        // The public Follower row (the played cards), to the right of the hand.
+        area.appendChild(this.renderFollowerRow(playerId));
 
         return area;
     }

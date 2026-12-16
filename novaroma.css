@@ -806,7 +806,7 @@
  *                          everyone;
  *   - .nr-follower-hand    the private "hand" card back (img/follower-card-
  *                          back.png) with the word "Hand" and a count badge,
- *                          next to the row. A <button> for the owner (clicking
+ *                          at the far left (the row is to its right). A <button>
  *                          opens the reveal popup); a plain <div> for a
  *                          non-owner (shown with the count, not clickable).
  *
@@ -823,14 +823,17 @@
  * they do not balloon on the wide self board, exactly like the resource badges.
  */
 
-/* The Follower area: the public row with the private hand back next to it. A
- * flex row so the hand back sits to the right of the row; wraps if the row is
- * too wide for a compact other-players board. */
+/* The Follower area: the private hand back at the far left, with the public
+ * Follower row to its right. A flex row stretched to the full board width
+ * (align-self: stretch) and left-aligned (justify-content: flex-start), so the
+ * hand back sits at the left edge and the row cards flow to the right of it; the
+ * row wraps if it is too wide for a compact other-players board. */
 .nr-follower-area {
     display: flex;
     flex-wrap: wrap;
     align-items: flex-end;
-    justify-content: center;
+    align-self: stretch;
+    justify-content: flex-start;
     gap: 8px;
     margin: 6px 0;
 }

@@ -206,23 +206,27 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
-     * Setup the Follower draw deck at game start.
+     * Setup the Follower draw deck and deal the starting hands at game start.
      *
      * All 40 Follower Cards are shuffled (buildRandomFollowerOrder) and the full
      * order is persisted (follower_deck, top first) so the game can draw from the
-     * top as the Recruit action and the Follower offer refill take place. Every
-     * card starts in the deck (location = 'deck', no owner, face-up); the
-     * Recruit / offer / starting-hand logic that moves them into hands, the
-     * offer and the Follower row is a later step (see FollowerCards).
+     * top as the Recruit action and the Follower offer refill take place. Each
+     * player is also dealt their starting hand (rulebook setup step 18: 2 cards
+     * each from the top of the deck, in player order) — folded into the SAME
+     * INSERT as the draw deck, so the whole initial follower_deck state (draw
+     * deck + hands) is one atomic write. Cards not dealt stay in the deck
+     * (location = 'deck', owner 0, face-up).
      *
      * This mirrors setupEmperorStack (the whole shuffled order is persisted, top
      * first) and setupForumArea (a count guard fails loudly rather than persist
-     * a broken deck). The card catalog and the SQL VALUES list come from
-     * FollowerCards (single source of truth).
+     * a broken deck). The card catalog, the deal plan and the SQL VALUES list
+     * come from FollowerCards (single source of truth).
      *
+     * @param array<int, int> $playerIds the players to deal to (in any order;
+     *   they are sorted ascending for a deterministic deal)
      * @return void
      */
-    private function setupFollowerDeck(): void
+    private function setupFollowerDeck(array $playerIds): void
     {
         $order = FollowerCards::buildRandomFollowerOrder();
         $placement = FollowerCards::followerDeckPlacement($order);
@@ -239,10 +243,16 @@ class Game extends \Bga\GameFramework\Table
             );
         }
 
+        // Deal each player their starting hand (rulebook setup step 18): 2 cards
+        // each from the top of the shuffled deck, in ascending player order.
+        $playerIds = array_values(array_map('intval', $playerIds));
+        sort($playerIds);
+        $deal = FollowerCards::startingHandDeal($order, $playerIds);
+
         static::DbQuery(
             sprintf(
-                "INSERT INTO follower_deck (deck_position, follower_id_str, follower_name, type, bg_pos_x, bg_pos_y) VALUES %s",
-                FollowerCards::buildFollowerDeckInsertValues($placement)
+                "INSERT INTO follower_deck (deck_position, follower_id_str, follower_name, type, bg_pos_x, bg_pos_y, location, owner_player_id, location_arg) VALUES %s",
+                FollowerCards::buildFollowerDeckInsertValues($placement, $deal)
             )
         );
     }
@@ -2044,11 +2054,12 @@ class Game extends \Bga\GameFramework\Table
 
         // The full Follower deck state: all 40 cards with their current
         // location (deck / offer / hand / row / discard), owner and facing
-        // (seeded by setupFollowerDeck, moved by the later Recruit / offer
-        // logic). The card face sprite cell comes from FollowerCards. A hand
-        // is private: getFollowerDeckState hides (blanks the identity of) any
-        // hand card not owned by the viewing player ($currentPlayerId), so only
-        // the owner can read their own hand.
+        // (seeded by setupFollowerDeck — the draw deck + each player's 2-card
+        // starting hand — then moved by the later Recruit / offer logic). The
+        // card face sprite cell comes from FollowerCards. A hand is private:
+        // getFollowerDeckState hides (blanks the identity of) any hand card not
+        // owned by the viewing player ($currentPlayerId), so only the owner can
+        // read their own hand.
         $result["followerDeck"] = $this->getFollowerDeckState($currentPlayerId);
 
         // TODO: ships, hippodrome tokens and the Mosaic board (plus the per-turn
@@ -2140,9 +2151,9 @@ class Game extends \Bga\GameFramework\Table
         // Setup the Emperor tile stack (full shuffled order, top shown at the stack position)
         $this->setupEmperorStack();
 
-        // Setup the Follower draw deck (all 40 cards shuffled, top first, all in
-        // the deck; dealt into hands / the offer as the game progresses).
-        $this->setupFollowerDeck();
+        // Setup the Follower draw deck (all 40 cards shuffled, top first) and
+        // deal each player their 2-card starting hand (rulebook setup step 18).
+        $this->setupFollowerDeck(array_keys($players));
 
         // Activate the first player (First Player Token holder) once everything
         // has been initialized and ready. The first player is the active player
