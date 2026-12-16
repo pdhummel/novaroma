@@ -203,6 +203,7 @@ namespace {
     use Bga\GameFramework\Table;
     use Bga\Games\NovaRoma\FollowerCards;
     use Bga\Games\NovaRoma\Game;
+    use Bga\Games\NovaRoma\PlayerBoard;
     use Bga\Games\NovaRoma\States\EmperorPhase;
 
     require __DIR__ . '/../modules/php/ForumArea.php';
@@ -445,6 +446,128 @@ namespace {
     // An empty deck yields an empty state (no rows to project).
     $g = make_game();
     assert_true($g->getFollowerDeckState() === [], 'empty follower_deck yields an empty state', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 4. getFollowerDeckState privacy: a hand is private to its owner. A hand
+    //    card not owned by the viewing player is blanked (id ->
+    //    FOLLOWER_HIDDEN_ID, name/type empty, sprite cell 0/0, facing face-down)
+    //    while its grouping (location / location_arg / owner_player_id /
+    //    deck_position) is kept so the front end can still count the hand. Cards
+    //    in every other location (offer / row / deck / discard) are public and
+    //    sent in full, even when the viewer does not own them. $currentPlayerId =
+    //    0 (the no-viewer / god case, also the default in section [3]) shows all.
+    // -----------------------------------------------------------------------
+    echo "\n[4] getFollowerDeckState hides hands not owned by the viewer\n";
+
+    // Reuse the section [3] seed: card 0 = hand (owner 10), card 1 = row
+    // (owner 20), card 2 = deck (owner 0).
+    $g = make_game();
+    Table::$followerDeck = $seed;
+
+    // 4a. Viewer IS the hand owner (10): the hand card is shown in full (its
+    //     identity is intact), and the public row / deck cards are shown too.
+    $stateOwner = $g->getFollowerDeckState(10);
+    assert_true(count($stateOwner) === 3, 'owner view still returns all 3 cards', $failures, $checks);
+    $ownHand = $stateOwner[0];
+    assert_true(
+        $ownHand['id'] === 'follower-translator' && $ownHand['name'] === 'Translator'
+            && $ownHand['type'] === 'once_per_round' && $ownHand['facing'] === 0
+            && $ownHand['bgPosX'] === 0.0 && $ownHand['bgPosY'] === 0.0,
+        'the owner sees their own hand card in full (identity intact)',
+        $failures,
+        $checks
+    );
+    // The public row card (owned by someone else) is shown in full to the owner.
+    $ownRow = $stateOwner[1];
+    assert_true(
+        $ownRow['id'] === 'follower-tamer' && $ownRow['name'] === 'Tamer'
+            && $ownRow['type'] === 'permanent' && $ownRow['facing'] === 1
+            && $ownRow['bgPosX'] === 37.5,
+        'the owner sees another player\'s public Follower-Row card in full',
+        $failures,
+        $checks
+    );
+
+    // 4b. Viewer owns NOTHING in the seed (99): the hand card is hidden, the
+    //     public row card (owned by 20, not the viewer) is still shown in full
+    //     (the Follower Row is public regardless of owner), and the deck card is
+    //     shown.
+    $stateOther = $g->getFollowerDeckState(99);
+    assert_true(count($stateOther) === 3, 'non-owner view still returns all 3 cards (hidden ones kept for the count)', $failures, $checks);
+    $hiddenHand = $stateOther[0];
+    assert_true(
+        $hiddenHand['id'] === Game::FOLLOWER_HIDDEN_ID
+            && $hiddenHand['name'] === '' && $hiddenHand['type'] === '',
+        'a non-owner\'s hand card is blanked (hidden id, empty name/type)',
+        $failures,
+        $checks
+    );
+    assert_true(
+        $hiddenHand['facing'] === PlayerBoard::FACING_DOWN
+            && $hiddenHand['bgPosX'] === 0.0 && $hiddenHand['bgPosY'] === 0.0,
+        'the hidden hand card is face-down with a blanked sprite cell',
+        $failures,
+        $checks
+    );
+    // The grouping fields survive, so the front end can count the hand.
+    assert_true(
+        $hiddenHand['location'] === 'hand' && $hiddenHand['locationArg'] === 1
+            && $hiddenHand['ownerPlayerId'] === 10 && $hiddenHand['deckPosition'] === 3,
+        'the hidden hand card keeps its grouping (location/arg/owner/position)',
+        $failures,
+        $checks
+    );
+    // The public row card (owner 20, viewer 99) is still shown in full: the
+    // Follower Row is public regardless of who owns the card.
+    $publicRow = $stateOther[1];
+    assert_true(
+        $publicRow['id'] === 'follower-tamer' && $publicRow['name'] === 'Tamer'
+            && $publicRow['type'] === 'permanent' && $publicRow['facing'] === 1
+            && $publicRow['bgPosX'] === 37.5 && $publicRow['ownerPlayerId'] === 20,
+        'a Follower-Row card is public to a viewer who does not own it',
+        $failures,
+        $checks
+    );
+    // The deck card (owner 0) is shown in full (public).
+    $publicDeck = $stateOther[2];
+    assert_true(
+        $publicDeck['id'] === 'follower-minter' && $publicDeck['name'] === 'Minter'
+            && $publicDeck['type'] === 'end_game' && $publicDeck['bgPosX'] === 50.0,
+        'a deck card is public to any viewer',
+        $failures,
+        $checks
+    );
+
+    // 4c. An OFFER card (location = offer) is public too — hidden only when in a
+    //     hand. Add an offer card to the seed and confirm it is shown to a viewer
+    //     who does not own it (offer has no owner, owner 0).
+    $seedOffer = $seed;
+    $seedOffer[] = [
+        'follower_id_str' => 'follower-architect', 'follower_name' => 'Architect',
+        'type' => 'once_per_round', 'deck_position' => '5', 'location' => 'offer',
+        'location_arg' => '2', 'owner_player_id' => '0', 'facing' => '0',
+        'bg_pos_x' => '12.5', 'bg_pos_y' => '75',
+    ];
+    $g = make_game();
+    Table::$followerDeck = $seedOffer;
+    $stateOffer = $g->getFollowerDeckState(99);
+    // The offer card is the 4th (alphabetical offer < row, but the stub returns
+    // the seed in seed order, so it is appended last).
+    $offerCard = $stateOffer[3];
+    assert_true(
+        $offerCard['id'] === 'follower-architect' && $offerCard['name'] === 'Architect'
+            && $offerCard['location'] === 'offer' && $offerCard['bgPosX'] === 12.5,
+        'an offer card is public to any viewer (not hidden)',
+        $failures,
+        $checks
+    );
+    // And the hand card in that same view is still hidden.
+    assert_true(
+        $stateOffer[0]['id'] === Game::FOLLOWER_HIDDEN_ID && $stateOffer[0]['name'] === '',
+        'the hand is still hidden in a view that also contains a public offer',
+        $failures,
+        $checks
+    );
 
     // -----------------------------------------------------------------------
     // Summary

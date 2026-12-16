@@ -797,4 +797,274 @@
     pointer-events: none;
 }
 
+/* ============ Follower row / hand (per player, above the board) ============
+ *
+ * Each player's Follower area (rendered by Game.js renderFollowerArea, a child
+ * of .nr-player-board placed between the player's name and the board art, so it
+ * reads as the player's active Follower line ABOVE the board — rulebook p.9):
+ *   - .nr-follower-row     the up-to-7 played Follower Cards, face-up, PUBLIC to
+ *                          everyone;
+ *   - .nr-follower-hand    the private "hand" card back (img/follower-card-
+ *                          back.png) with the word "Hand" and a count badge,
+ *                          next to the row. A <button> for the owner (clicking
+ *                          opens the reveal popup); a plain <div> for a
+ *                          non-owner (shown with the count, not clickable).
+ *
+ * The hand is PRIVATE: the backend (Game::getFollowerDeckState) blanks the
+ * identity of any hand card not owned by the viewer, so a player only sees
+ * their own hand's faces (in the popup). The row and hand are data-only renders
+ * of gamedatas.followerDeck, so the DOM can never diverge from the backend.
+ *
+ * Card geometry: the face cards are cells of the img/follower-cards.jpg 9x5
+ * sprite (background-size 900% 500%; the cell is picked inline from the
+ * backend's bgPosX/bgPosY), and the hand back is the single
+ * img/follower-card-back.png — both portrait, aspect-ratio 993/1386 (the card's
+ * natural size). The name labels and count badges are fixed px (not cqw) so
+ * they do not balloon on the wide self board, exactly like the resource badges.
+ */
+
+/* The Follower area: the public row with the private hand back next to it. A
+ * flex row so the hand back sits to the right of the row; wraps if the row is
+ * too wide for a compact other-players board. */
+.nr-follower-area {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 8px;
+    margin: 6px 0;
+}
+
+/* The public Follower row: the up-to-7 played cards, face-up, in row-index
+ * order. A flex row that can wrap if too many cards for the width; the
+ * min-height keeps the area aligned when the row is empty. */
+.nr-follower-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 3px;
+    min-height: 64px;
+}
+
+/* A single Follower Card face (a cell of the img/follower-cards.jpg 9x5
+ * sprite). The sprite cell (background-position) is set inline by
+ * createFollowerCard from the backend (bgPosX/bgPosY); the aspect ratio matches
+ * a card (993x1386). The name label sits at the bottom so it reads even when the
+ * card is scaled down in the row. */
+.nr-follower-card {
+    position: relative;
+    width: 46px;
+    aspect-ratio: 993 / 1386;
+    background-image: url('img/follower-cards.jpg');
+    background-size: 900% 500%;   /* 9 columns x 100%, 5 rows x 100% */
+    background-repeat: no-repeat;
+    border-radius: 3px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+    overflow: hidden;
+}
+
+/* The name label at the bottom of a card face (readable when the card is small). */
+.nr-follower-card-name {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 1px 2px;
+    font: 700 8px/1.1 system-ui, sans-serif;
+    color: #fff;
+    text-align: center;
+    text-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.65));
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* A hidden card (defensive: never rendered as a face — only a non-owner's hand
+ * would carry one, and it is filtered out of the row and the popup). */
+.nr-follower-card-hidden {
+    background-image: none;
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+/* The empty-row placeholder ("no Follower played yet"). */
+.nr-follower-row-empty {
+    align-self: center;
+    font: italic 11px/1 system-ui, sans-serif;
+    color: rgba(255, 255, 255, 0.4);
+    padding: 4px 8px;
+    border: 1px dashed rgba(255, 255, 255, 0.25);
+    border-radius: 4px;
+}
+
+/* The private "hand" card back (img/follower-card-back.png), labelled "Hand"
+ * with a count badge (0-6). A <button> for the owner (clickable, opens the
+ * reveal popup), a plain <div> for a non-owner (shown with the count, not
+ * clickable). Sized to match a card face. */
+.nr-follower-hand {
+    position: relative;
+    width: 46px;
+    aspect-ratio: 993 / 1386;
+    background-image: url('img/follower-card-back.png');
+    background-size: 100% 100%;
+    background-repeat: no-repeat;
+    border: none;
+    border-radius: 3px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+    padding: 0;
+    cursor: default;
+}
+
+/* The owner's hand back is clickable (opens the reveal popup). */
+.nr-follower-hand[data-clickable="1"] {
+    cursor: pointer;
+}
+.nr-follower-hand[data-clickable="1"]:hover {
+    filter: brightness(1.12);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+}
+
+/* The "Hand" label inside the card-back graphic (the requirement's wording). */
+.nr-follower-hand-label {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    text-align: center;
+    font: 700 11px/1 system-ui, sans-serif;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #fff;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+    pointer-events: none;
+}
+
+/* The hand count badge (0-6), in the top-right corner of the card back. */
+.nr-follower-hand-count {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: rgba(26, 22, 34, 0.9);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85), 0 1px 2px rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font: 700 11px/1 system-ui, sans-serif;
+    pointer-events: none;
+}
+
+/* Compact other-players boards: smaller cards / hand back (the row wraps to fit
+ * the narrow strip). */
+#nr-other-players .nr-follower-card,
+#nr-other-players .nr-follower-hand {
+    width: 34px;
+}
+#nr-other-players .nr-follower-card-name {
+    font-size: 7px;
+}
+#nr-other-players .nr-follower-row {
+    min-height: 48px;
+}
+
+/* ===== The hand-reveal popup (a full-screen overlay) =====
+ *
+ * Opened by the owner clicking their hand card back (Game.js
+ * openFollowerHandPopup); closed by a backdrop click, the close button, or the
+ * Escape key. A full-screen fixed overlay appended to <body> so it sits above
+ * the whole game UI. It shows the owner's hand (the up-to-6 cards, face-up) as
+ * larger card faces so the art reads.
+ */
+
+/* The full-screen overlay (above the whole game UI). */
+.nr-follower-hand-popup {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* The dark backdrop (clicking it closes the popup). */
+.nr-follower-hand-popup-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.6);
+    cursor: pointer;
+}
+
+/* The panel (a header with the title + close button, then the cards). */
+.nr-follower-hand-popup-panel {
+    position: relative;
+    z-index: 1;
+    max-width: min(92vw, 900px);
+    max-height: 86vh;
+    padding: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 10px;
+    background: rgba(20, 18, 28, 0.97);
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+/* The header: the title on the left, the close button on the right. */
+.nr-follower-hand-popup-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+.nr-follower-hand-popup-title {
+    font: 700 16px/1.2 system-ui, sans-serif;
+    color: #fff;
+}
+.nr-follower-hand-popup-close {
+    width: 32px;
+    height: 32px;
+    font-size: 20px;
+    line-height: 1;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
+    cursor: pointer;
+}
+.nr-follower-hand-popup-close:hover {
+    background: rgba(255, 255, 255, 0.2);
+}
+
+/* The cards wrapper (a flex row that wraps and scrolls if too many cards). */
+.nr-follower-hand-popup-cards {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    justify-content: center;
+    overflow-y: auto;
+    align-content: flex-start;
+}
+
+/* The popup cards are larger than the row cards so the art is readable. */
+.nr-follower-hand-popup .nr-follower-card {
+    width: 130px;
+}
+.nr-follower-hand-popup .nr-follower-card-name {
+    font-size: 10px;
+    padding: 2px 3px;
+}
+
+/* The empty popup message (the owner's hand has no cards). */
+.nr-follower-hand-popup-empty {
+    padding: 24px;
+    font: italic 14px/1.4 system-ui, sans-serif;
+    color: rgba(255, 255, 255, 0.6);
+    text-align: center;
+}
+
 

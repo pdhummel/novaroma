@@ -126,13 +126,39 @@
  * @property {boolean}      occupied    whether a tile occupies the cell
  */
 /**
+ * One card of the Follower deck as produced by the backend
+ * (Game::getFollowerDeckState, from the follower_deck table). The front end
+ * renders it verbatim: a Follower-Row card's face uses the
+ * img/follower-cards.jpg sprite cell (bgPosX/bgPosY) and its type (the corner
+ * symbol); a card in a hand is PRIVATE, so a hand card not owned by the viewer
+ * is sent with a blanked identity (id === "follower-hidden", empty name/type,
+ * sprite cell 0/0, facing face-down) — the front end uses only the kept grouping
+ * (location / ownerPlayerId) to COUNT the hand for the "hand (N)" badge, never
+ * to read a hidden face.
+ *
+ * @typedef {Object} FollowerDeckCard
+ * @property {string} id            DOM id, e.g. "follower-translator", or
+ *                                  "follower-hidden" for a private hand card
+ * @property {string} name          the card name (empty for a hidden card)
+ * @property {string} type          reward type (end_game / once_per_round /
+ *                                  permanent; empty for a hidden card)
+ * @property {number} deckPosition  order in the shuffled draw deck (0 = top)
+ * @property {string} location      deck / offer / hand / row / discard
+ * @property {number} locationArg   offer slot 0-3, or the hand/row index
+ * @property {number} ownerPlayerId the owning player's id (0 = not owned)
+ * @property {number} facing        0 = face-up, 1 = face-down
+ * @property {number} bgPosX        sprite background-position X, %
+ * @property {number} bgPosY        sprite background-position Y, %
+ */
+/**
  * @typedef {Gamedatas<NovaRomaPlayer> & {
  *   me: number,
  *   forumActionPlacement: ForumActionPlacement[],
  *   emperorTopTile: EmperorTopTile | null,
  *   emperorPlacement: EmperorPlacement | null,
  *   forumPlacements: ForumPlacement[],
- *   estateGrids: { [playerId: number]: EstateGridCell[] }
+ *   estateGrids: { [playerId: number]: EstateGridCell[] },
+ *   followerDeck: FollowerDeckCard[]
  * }} NovaRomaGamedatas
  */
 /**
@@ -853,6 +879,14 @@ export class Game {
         console.log('novaroma constructor');
         this.bga = bga;
 
+        // The hand-reveal popup (see openFollowerHandPopup /
+        // closeFollowerHandPopup): the open overlay element and its Escape
+        // keydown handler (null when no popup is open).
+        /** @type {HTMLElement | null} */
+        this._followerHandPopup = null;
+        /** @type {((e: KeyboardEvent) => void) | null} */
+        this._followerHandPopupKeydown = null;
+
         // Declare the State classes
         this.emperorPhase = new EmperorPhase(this, bga);
         this.bga.states.register('EmperorPhase', this.emperorPhase);
@@ -1409,13 +1443,17 @@ export class Game {
     }
 
     /**
-     * Build the DOM for one player's board: the player's name over the coloured
-     * player-board art, with the player's current resources (goods, influence,
-     * artisans, coins, achievements) overlaid on the board's printed slots. The colour -> image name
-     * is resolved here (the single source of truth for which art shows for which
-     * colour, mirroring ForumArea / PlayerBoard); the image file is set in CSS
-     * via the art's data-board attribute (so the URL resolves relative to the
-     * stylesheet, like every other background image in this game).
+     * Build the DOM for one player's board: the player's name, then the player's
+     * Follower area (the public Follower row + the private "hand" card back, see
+     * renderFollowerArea), then the coloured player-board art, with the player's
+     * current resources (goods, influence, artisans, coins, achievements)
+     * overlaid on the board's printed slots. The Follower area sits ABOVE the
+     * board art (a child of this board, between the name and the art), so it
+     * reads as the player's active Follower line (rulebook p.9). The colour ->
+     * image name is resolved here (the single source of truth for which art shows
+     * for which colour, mirroring ForumArea / PlayerBoard); the image file is set
+     * in CSS via the art's data-board attribute (so the URL resolves relative to
+     * the stylesheet, like every other background image in this game).
      *
      * @param {NovaRomaPlayer} player
      * @returns {HTMLElement}
@@ -1431,6 +1469,11 @@ export class Game {
         name.className = 'nr-player-board-name';
         name.textContent = player.name;
         board.appendChild(name);
+
+        // The player's Follower row (the up-to-7 played cards, public) with the
+        // private "hand" card back next to it. It sits ABOVE the board art, so
+        // the row reads as the player's active Follower line (rulebook p.9).
+        board.appendChild(this.renderFollowerArea(playerId));
 
         const art = document.createElement('div');
         art.className = 'nr-player-board-art';
@@ -1639,6 +1682,313 @@ export class Game {
             el.appendChild(badge);
             el.title = `${legionnaires} ${legionnaires === 1 ? 'Legionnaire' : 'Legionnaires'}`;
             art.appendChild(el);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Follower row / hand (per player, above the player board).
+    // -------------------------------------------------------------------------
+    //
+    // Each player's Follower row (the up-to-7 played Follower Cards, public to
+    // everyone) is rendered above their board art, with the private "hand" card
+    // back next to it (rulebook p.9). The hand is PRIVATE: the backend
+    // (Game::getFollowerDeckState) blanks the identity of any hand card not
+    // owned by the viewer, so a player only ever sees their OWN hand's faces.
+    // The hand card back (img/follower-card-back.png, labelled "Hand") is the
+    // reveal mechanism: the owner clicks it to open a popup overlay of their
+    // hand (openFollowerHandPopup); a non-owner sees the back (with the count)
+    // but it is not clickable.
+    //
+    // The Follower-Row faces and the hand faces are the img/follower-cards.jpg
+    // sprite cells (a 9x5 grid, background-size 900% 500%); the hand back is the
+    // single img/follower-card-back.png. Both are data-only renders of
+    // gamedatas.followerDeck (the single source of truth on the backend), so the
+    // DOM can never diverge from it.
+
+    /**
+     * The DOM id the backend sends for a Follower Card that is private to a
+     * player and not viewable by the current player (a card in another player's
+     * hand; see Game::FOLLOWER_HIDDEN_ID). A hidden card's name / type / sprite
+     * cell are blanked, so it is never rendered as a face — it is used only to
+     * COUNT a non-owner's hand for the "Hand (N)" badge.
+     *
+     * @type {string}
+     */
+    static FOLLOWER_HIDDEN_ID = 'follower-hidden';
+
+    /**
+     * Build the Follower area for one player: the public Follower row (the
+     * played cards) with the private "hand" card back next to it. It is appended
+     * above the player's board art (see createPlayerBoard) so it reads as the
+     * player's active Follower line.
+     *
+     * @param {number} playerId the player whose Follower area to build
+     * @returns {HTMLElement} the .nr-follower-area element
+     */
+    renderFollowerArea(playerId) {
+        const area = document.createElement('div');
+        area.className = 'nr-follower-area';
+        area.dataset.playerId = String(playerId);
+
+        // The public Follower row (the played cards).
+        area.appendChild(this.renderFollowerRow(playerId));
+
+        // The private "hand" card back, next to the row.
+        area.appendChild(this.renderFollowerHandBack(playerId));
+
+        return area;
+    }
+
+    /**
+     * Build the Follower row for one player: the up-to-7 played Follower Cards
+     * (location = "row"), face-up and public to every player, in row-index order
+     * (locationArg). A hand card is never in a row, so no hidden card can appear
+     * here; the guard in createFollowerCard is purely defensive.
+     *
+     * @param {number} playerId the player whose Follower row to build
+     * @returns {HTMLElement} the .nr-follower-row element
+     */
+    renderFollowerRow(playerId) {
+        const row = document.createElement('div');
+        row.className = 'nr-follower-row';
+        row.dataset.playerId = String(playerId);
+
+        const cards = this.followerRowCards(playerId);
+        if (cards.length === 0) {
+            // An empty row still renders a placeholder so the area keeps its
+            // height and reads as "no Follower played yet".
+            const empty = document.createElement('div');
+            empty.className = 'nr-follower-row-empty';
+            empty.textContent = _('no Follower played');
+            row.appendChild(empty);
+        }
+        cards.forEach((card) => row.appendChild(this.createFollowerCard(card)));
+
+        return row;
+    }
+
+    /**
+     * The Follower-Row cards for one player (location = "row"), ordered by their
+     * row index (locationArg). The Follower Row is public, so these are never
+     * hidden (the backend hides only hand cards).
+     *
+     * @param {number} playerId
+     * @returns {FollowerDeckCard[]}
+     */
+    followerRowCards(playerId) {
+        const deck = (this.gamedatas && this.gamedatas.followerDeck) || [];
+        return deck
+            .filter((c) => c.location === 'row' && Number(c.ownerPlayerId) === Number(playerId))
+            .sort((a, b) => Number(a.locationArg) - Number(b.locationArg));
+    }
+
+    /**
+     * The hand cards for one player (location = "hand"), ordered by their hand
+     * index (locationArg). For the viewer this is their own hand (real faces);
+     * for a non-owner the backend blanks every card's identity (id =
+     * FOLLOWER_HIDDEN_ID), so a non-owner only ever uses this list to COUNT the
+     * hand (the "Hand (N)" badge), never to read a face.
+     *
+     * @param {number} playerId
+     * @returns {FollowerDeckCard[]}
+     */
+    followerHandCards(playerId) {
+        const deck = (this.gamedatas && this.gamedatas.followerDeck) || [];
+        return deck
+            .filter((c) => c.location === 'hand' && Number(c.ownerPlayerId) === Number(playerId))
+            .sort((a, b) => Number(a.locationArg) - Number(b.locationArg));
+    }
+
+    /**
+     * Build a single Follower Card face (a cell of the img/follower-cards.jpg
+     * 9x5 sprite). The sprite cell (background-position) comes from the backend
+     * (bgPosX/bgPosY); the name is a hover title and a small label at the card
+     * bottom so it reads even when the card is scaled down in the row. A hidden
+     * card (id = FOLLOWER_HIDDEN_ID, a private hand card not owned by the viewer)
+     * is never rendered as a face — the callers never pass one, and this guard is
+     * defensive.
+     *
+     * @param {FollowerDeckCard} card
+     * @returns {HTMLElement} the .nr-follower-card element
+     */
+    createFollowerCard(card) {
+        if (card.id === Game.FOLLOWER_HIDDEN_ID) {
+            // Defensive: a hidden card is never shown as a face.
+            const el = document.createElement('div');
+            el.className = 'nr-follower-card nr-follower-card-hidden';
+            return el;
+        }
+
+        const el = document.createElement('div');
+        el.className = 'nr-follower-card';
+        el.dataset.cardId = card.id;
+        el.dataset.cardType = card.type;
+        el.title = card.name;
+
+        // Select this card's cell in the 9x5 sprite (the backend's cell).
+        el.style.backgroundPosition = `${card.bgPosX}% ${card.bgPosY}%`;
+
+        // The name label (readable even when the card is small in the row).
+        const name = document.createElement('span');
+        name.className = 'nr-follower-card-name';
+        name.textContent = card.name;
+        el.appendChild(name);
+
+        return el;
+    }
+
+    /**
+     * Build the private "hand" card back for one player: a single
+     * img/follower-card-back.png labelled "Hand", with a count badge (the number
+     * of cards in the hand). It is the reveal mechanism: the OWNING player can
+     * click it to open the popup overlay of their hand (openFollowerHandPopup);
+     * a non-owner sees it (with the count) but it is not clickable.
+     *
+     * The hand is private, so the count is computed from the hand cards the
+     * backend sent for this player — which, for a non-owner, are the blanked
+     * (hidden) entries. The count is still correct (the entries are kept; only
+     * the identity is blanked), so a non-owner sees "Hand (N)" without ever
+     * reading a face.
+     *
+     * @param {number} playerId the player whose hand back to build
+     * @returns {HTMLElement} a <button> for the owner (clickable), a plain
+     *   <div> for a non-owner (not focusable / clickable)
+     */
+    renderFollowerHandBack(playerId) {
+        const isMe = Number((this.gamedatas && this.gamedatas.me) || 0) === Number(playerId);
+        const count = this.followerHandCards(playerId).length;
+
+        // The owner gets a real <button> (clickable); a non-owner gets a plain
+        // <div> (not focusable / clickable), so the hand is only revealable by
+        // its owner.
+        const el = document.createElement(isMe ? 'button' : 'div');
+        el.className = 'nr-follower-hand';
+        el.dataset.playerId = String(playerId);
+        if (isMe) {
+            el.type = 'button';
+            el.dataset.clickable = '1';
+        }
+
+        // The "Hand" label inside the graphic (the requirement's wording).
+        const label = document.createElement('span');
+        label.className = 'nr-follower-hand-label';
+        label.textContent = _('Hand');
+        el.appendChild(label);
+
+        // The count badge (how many cards are in this hand, 0-6).
+        const badge = document.createElement('span');
+        badge.className = 'nr-follower-hand-count';
+        badge.textContent = String(count);
+        el.appendChild(badge);
+
+        el.title = isMe ? _('Click to reveal your hand') : _('Follower hand (private)');
+
+        if (isMe) {
+            el.addEventListener('click', () => this.openFollowerHandPopup(playerId));
+        }
+
+        return el;
+    }
+
+    // ---- The hand-reveal popup -------------------------------------------
+
+    /**
+     * Open the popup overlay showing the OWNING player's hand (the up-to-6 cards
+     * in location = "hand"). This is the "reveal mechanism": only the owner may
+     * open it (the hand back is only clickable for the owner, and this guards
+     * again — a non-owner's hand would be all hidden). Any already-open popup is
+     * closed first (one popup at a time).
+     *
+     * The popup is a full-screen overlay appended to document.body (so it sits
+     * above the whole game UI). It closes on a backdrop click, the close button,
+     * or the Escape key. The cards are rendered from the CURRENT
+     * gamedatas.followerDeck, so they reflect the latest hand.
+     *
+     * @param {number} playerId the player whose hand to reveal (must be the
+     *   viewer; otherwise nothing is shown)
+     */
+    openFollowerHandPopup(playerId) {
+        // Only the owner may reveal a hand (defensive: the hand back is already
+        // only clickable for the owner).
+        const meId = Number((this.gamedatas && this.gamedatas.me) || 0);
+        if (meId !== Number(playerId)) {
+            return;
+        }
+
+        // One popup at a time.
+        this.closeFollowerHandPopup();
+
+        const cards = this.followerHandCards(playerId).filter(
+            (c) => c.id !== Game.FOLLOWER_HIDDEN_ID
+        );
+
+        const popup = document.createElement('div');
+        popup.className = 'nr-follower-hand-popup';
+        popup.dataset.playerId = String(playerId);
+
+        // The backdrop (clicking it closes the popup).
+        const backdrop = document.createElement('div');
+        backdrop.className = 'nr-follower-hand-popup-backdrop';
+        backdrop.addEventListener('click', () => this.closeFollowerHandPopup());
+        popup.appendChild(backdrop);
+
+        // The panel (a header with a title + close button, then the cards).
+        const panel = document.createElement('div');
+        panel.className = 'nr-follower-hand-popup-panel';
+
+        const header = document.createElement('div');
+        header.className = 'nr-follower-hand-popup-header';
+        const title = document.createElement('span');
+        title.className = 'nr-follower-hand-popup-title';
+        title.textContent = `${_('Your hand')} (${cards.length})`;
+        header.appendChild(title);
+        const close = document.createElement('button');
+        close.className = 'nr-follower-hand-popup-close';
+        close.type = 'button';
+        close.textContent = '×';
+        close.title = _('Close');
+        close.addEventListener('click', () => this.closeFollowerHandPopup());
+        header.appendChild(close);
+        panel.appendChild(header);
+
+        const cardsWrap = document.createElement('div');
+        cardsWrap.className = 'nr-follower-hand-popup-cards';
+        if (cards.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'nr-follower-hand-popup-empty';
+            empty.textContent = _('Your hand is empty');
+            cardsWrap.appendChild(empty);
+        }
+        cards.forEach((card) => cardsWrap.appendChild(this.createFollowerCard(card)));
+        panel.appendChild(cardsWrap);
+
+        popup.appendChild(panel);
+        document.body.appendChild(popup);
+
+        // Escape closes the popup (only while it is open); keep the handler so
+        // closeFollowerHandPopup can remove it.
+        const onKeydown = (e) => {
+            if (e.key === 'Escape') {
+                this.closeFollowerHandPopup();
+            }
+        };
+        document.addEventListener('keydown', onKeydown);
+        this._followerHandPopup = popup;
+        this._followerHandPopupKeydown = onKeydown;
+    }
+
+    /**
+     * Close the hand-reveal popup if one is open (removes the overlay and the
+     * Escape listener). Idempotent.
+     */
+    closeFollowerHandPopup() {
+        if (this._followerHandPopup) {
+            this._followerHandPopup.remove();
+            this._followerHandPopup = null;
+        }
+        if (this._followerHandPopupKeydown) {
+            document.removeEventListener('keydown', this._followerHandPopupKeydown);
+            this._followerHandPopupKeydown = null;
         }
     }
 

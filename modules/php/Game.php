@@ -87,6 +87,16 @@ class Game extends \Bga\GameFramework\Table
     public const TURN_ACTION_FORFEITED = 2;
 
     /**
+     * The DOM id sent for a Follower Card that is private to a player and not
+     * viewable by the current player (a card in another player's hand, see
+     * getFollowerDeckState). The front end uses it as the "this is a hidden
+     * card" marker (its name / type / sprite cell are blanked so the face
+     * cannot be read); it is the mirror of the 'follower-hidden' literal the
+     * front end checks.
+     */
+    public const FOLLOWER_HIDDEN_ID = 'follower-hidden';
+
+    /**
      * Starting coins for the 1st/2nd/3rd/4th player (clockwise from the First
      * Player Token holder), rulebook setup step 19.
      */
@@ -1887,9 +1897,20 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
-     * Get the full Follower deck state for the front end: all 40 cards with
-     * their current location (deck / offer / hand / row / discard), owner and
-     * facing.
+     * Get the Follower deck state for the front end: all 40 cards with their
+     * current location (deck / offer / hand / row / discard), owner and facing,
+     * projected from the persisted follower_deck table.
+     *
+     * A player's hand is PRIVATE: a Follower Card in a hand can only be seen by
+     * its owner (rulebook p.9 — the Follower Row is public, the hand is not).
+     * So for a hand card not owned by the viewing player ($currentPlayerId), the
+     * identity is blanked (id -> FOLLOWER_HIDDEN_ID, name/type empty, sprite cell
+     * 0/0, facing face-down) while the grouping fields (location / location_arg
+     * / owner_player_id / deck_position) are kept, so the front end can still
+     * count the hand (a "hand (N)" badge on the card back) without ever reading
+     * the card's face. Cards in every other location (offer / row / deck /
+     * discard) are public and sent in full. $currentPlayerId = 0 is the "no
+     * viewer" case (the unit tests and a god view): everything is shown.
      *
      * Ordered by location then deck position so the front end can group the
      * offer, hands, Follower row and draw deck stably. The card face
@@ -1897,12 +1918,14 @@ class Game extends \Bga\GameFramework\Table
      * setupFollowerDeck from FollowerCards), so the DOM always matches the
      * backend representation (mirroring getForumAreaState / getEstateGridState).
      *
+     * @param int $currentPlayerId the viewing player's id; 0 shows every card
+     *   (no viewer / tests), otherwise a hand not owned by this player is hidden
      * @return array<int, array{
      *     id: string, name: string, type: string, deckPosition: int,
      *     location: string, locationArg: int, ownerPlayerId: int, facing: int,
      *     bgPosX: float, bgPosY: float}>
      */
-    public function getFollowerDeckState(): array
+    public function getFollowerDeckState(int $currentPlayerId = 0): array
     {
         $rows = $this->getCollectionFromDb(
             "SELECT follower_id_str, follower_name, type, deck_position, location, " .
@@ -1918,18 +1941,44 @@ class Game extends \Bga\GameFramework\Table
                 if (!is_array($row)) {
                     continue;
                 }
-                $state[] = [
-                    'id'            => (string)$row['follower_id_str'],
-                    'name'          => (string)$row['follower_name'],
-                    'type'          => (string)$row['type'],
-                    'deckPosition'  => (int)$row['deck_position'],
-                    'location'      => (string)$row['location'],
-                    'locationArg'   => (int)$row['location_arg'],
-                    'ownerPlayerId' => (int)$row['owner_player_id'],
-                    'facing'        => (int)$row['facing'],
-                    'bgPosX'        => (float)$row['bg_pos_x'],
-                    'bgPosY'        => (float)$row['bg_pos_y'],
-                ];
+                $location = (string) $row['location'];
+                $owner = (int) $row['owner_player_id'];
+                // A hand card is private unless it belongs to the viewer (or the
+                // caller is the no-viewer / god-view case, $currentPlayerId = 0).
+                $hidden = $currentPlayerId !== 0
+                    && $location === 'hand'
+                    && $owner !== 0
+                    && $owner !== $currentPlayerId;
+
+                if ($hidden) {
+                    // Keep the grouping fields so the front end can count the
+                    // hand, but blank the identity so the face cannot be read.
+                    $state[] = [
+                        'id'            => self::FOLLOWER_HIDDEN_ID,
+                        'name'          => '',
+                        'type'          => '',
+                        'deckPosition'  => (int)$row['deck_position'],
+                        'location'      => $location,
+                        'locationArg'   => (int)$row['location_arg'],
+                        'ownerPlayerId' => $owner,
+                        'facing'        => PlayerBoard::FACING_DOWN,
+                        'bgPosX'        => 0.0,
+                        'bgPosY'        => 0.0,
+                    ];
+                } else {
+                    $state[] = [
+                        'id'            => (string)$row['follower_id_str'],
+                        'name'          => (string)$row['follower_name'],
+                        'type'          => (string)$row['type'],
+                        'deckPosition'  => (int)$row['deck_position'],
+                        'location'      => $location,
+                        'locationArg'   => (int)$row['location_arg'],
+                        'ownerPlayerId' => $owner,
+                        'facing'        => (int)$row['facing'],
+                        'bgPosX'        => (float)$row['bg_pos_x'],
+                        'bgPosY'        => (float)$row['bg_pos_y'],
+                    ];
+                }
             }
         }
 
@@ -1996,8 +2045,11 @@ class Game extends \Bga\GameFramework\Table
         // The full Follower deck state: all 40 cards with their current
         // location (deck / offer / hand / row / discard), owner and facing
         // (seeded by setupFollowerDeck, moved by the later Recruit / offer
-        // logic). The card face sprite cell comes from FollowerCards.
-        $result["followerDeck"] = $this->getFollowerDeckState();
+        // logic). The card face sprite cell comes from FollowerCards. A hand
+        // is private: getFollowerDeckState hides (blanks the identity of) any
+        // hand card not owned by the viewing player ($currentPlayerId), so only
+        // the owner can read their own hand.
+        $result["followerDeck"] = $this->getFollowerDeckState($currentPlayerId);
 
         // TODO: ships, hippodrome tokens and the Mosaic board (plus the per-turn
         // action state) are not modelled yet.
