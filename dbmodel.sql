@@ -203,3 +203,54 @@ CREATE TABLE IF NOT EXISTS `estate_tile` (
   UNIQUE KEY `uq_estate_tile_cell` (`player_id`, `grid_x`, `grid_y`),
   UNIQUE KEY `uq_estate_tile_id_str` (`tile_id_str`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;
+
+
+-- Follower draw deck (all 40 Follower Cards).
+--
+-- The Follower Cards are shuffled at game start. This table persists the ENTIRE
+-- shuffled deck (all 40, top first) plus each card's current location, so the
+-- game can draw from it (Recruit action), refill the Follower offer, deal the
+-- starting hands, and track which player holds which card and whether a
+-- once-per-round card is face-up or has been flipped face-down after use.
+--
+-- The card catalog (name, id, reward type, sprite cell, effect, rulebook text)
+-- is the single source of truth in Bga\Games\NovaRoma\FollowerCards; this table
+-- only records the per-game placement of each card. The front end renders the
+-- card face from the persisted bg_pos_x/bg_pos_y (img/follower-cards.jpg) and
+-- the back from img/follower-card-back.png, so the DOM always matches the
+-- backend representation (mirroring forum_action / emperor_stack).
+--
+-- Columns match FollowerCards::buildFollowerDeckInsertValues() and the INSERT
+-- in Game::setupFollowerDeck():
+--   deck_position   : order in the shuffled draw deck (0 = top, drawn first)
+--   follower_id_str : DOM id of the card, e.g. 'follower-translator'
+--   follower_name   : the card name, e.g. 'Translator'
+--   type            : the reward type, end_game / once_per_round / permanent
+--   bg_pos_x / bg_pos_y : sprite background-position of the card's cell
+--
+-- The remaining columns support the card's use through the game (they default at
+-- setup, when every card is in the draw deck; the Recruit / offer / deal logic
+-- that moves them is a later step):
+--   location        : where the card is, deck / offer / hand / row / discard
+--   location_arg    : the offer slot 0-3 (when location = offer) or the
+--                     hand / row index (0 when the card is in the deck/discard)
+--   owner_player_id : the player who holds the card (0 = not in a player's
+--                     possession, i.e. in the deck / offer / discard)
+--   facing          : 0 = face-up (active), 1 = face-down (a used
+--                     once-per-round card, flipped in Cleanup)
+CREATE TABLE IF NOT EXISTS `follower_deck` (
+  `follower_id`     INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `deck_position`   TINYINT UNSIGNED NOT NULL COMMENT 'Order in the shuffled draw deck (0 = top, drawn first)',
+  `follower_id_str` VARCHAR(32) NOT NULL COMMENT 'DOM id of the card, e.g. follower-translator',
+  `follower_name`   VARCHAR(32) NOT NULL COMMENT 'Card name, e.g. Translator',
+  `type`            VARCHAR(16) NOT NULL COMMENT 'Reward type, end_game / once_per_round / permanent',
+  `bg_pos_x`        FLOAT NOT NULL DEFAULT 0 COMMENT 'Sprite background-position X, %',
+  `bg_pos_y`        FLOAT NOT NULL DEFAULT 0 COMMENT 'Sprite background-position Y, %',
+  `location`        VARCHAR(16) NOT NULL DEFAULT 'deck' COMMENT 'Where the card is, deck / offer / hand / row / discard',
+  `location_arg`    TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Offer slot 0-3 (location = offer) or hand / row index',
+  `owner_player_id` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Player who holds the card (0 = deck / offer / discard)',
+  `facing`          TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 = face-up (active), 1 = face-down (used once-per-round)',
+  PRIMARY KEY (`follower_id`),
+  UNIQUE KEY `uq_follower_deck_position` (`deck_position`),
+  UNIQUE KEY `uq_follower_deck_id_str` (`follower_id_str`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;

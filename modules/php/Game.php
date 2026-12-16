@@ -19,6 +19,7 @@ declare(strict_types=1);
 namespace Bga\Games\NovaRoma;
 
 use Bga\Games\NovaRoma\ForumArea;
+use Bga\Games\NovaRoma\FollowerCards;
 use Bga\Games\NovaRoma\PlayerBoard;
 use Bga\Games\NovaRoma\States\EmperorPhase;
 use Bga\GameFramework\Components\Counters\PlayerCounter;
@@ -190,6 +191,48 @@ class Game extends \Bga\GameFramework\Table
             sprintf(
                 "INSERT INTO emperor_stack (stack_position, emperor_id_str, bg_pos_x, bg_pos_y) VALUES %s",
                 ForumArea::buildEmperorStackInsertValues($placement)
+            )
+        );
+    }
+
+    /**
+     * Setup the Follower draw deck at game start.
+     *
+     * All 40 Follower Cards are shuffled (buildRandomFollowerOrder) and the full
+     * order is persisted (follower_deck, top first) so the game can draw from the
+     * top as the Recruit action and the Follower offer refill take place. Every
+     * card starts in the deck (location = 'deck', no owner, face-up); the
+     * Recruit / offer / starting-hand logic that moves them into hands, the
+     * offer and the Follower row is a later step (see FollowerCards).
+     *
+     * This mirrors setupEmperorStack (the whole shuffled order is persisted, top
+     * first) and setupForumArea (a count guard fails loudly rather than persist
+     * a broken deck). The card catalog and the SQL VALUES list come from
+     * FollowerCards (single source of truth).
+     *
+     * @return void
+     */
+    private function setupFollowerDeck(): void
+    {
+        $order = FollowerCards::buildRandomFollowerOrder();
+        $placement = FollowerCards::followerDeckPlacement($order);
+
+        // Defensive guard: a bug here would corrupt the whole game, so fail
+        // loudly rather than persist a broken deck.
+        if (count($placement) !== FollowerCards::TOTAL) {
+            throw new \RuntimeException(
+                sprintf(
+                    'FollowerCards produced %d placements, expected %d',
+                    count($placement),
+                    FollowerCards::TOTAL
+                )
+            );
+        }
+
+        static::DbQuery(
+            sprintf(
+                "INSERT INTO follower_deck (deck_position, follower_id_str, follower_name, type, bg_pos_x, bg_pos_y) VALUES %s",
+                FollowerCards::buildFollowerDeckInsertValues($placement)
             )
         );
     }
@@ -1793,6 +1836,56 @@ class Game extends \Bga\GameFramework\Table
         return $state;
     }
 
+    /**
+     * Get the full Follower deck state for the front end: all 40 cards with
+     * their current location (deck / offer / hand / row / discard), owner and
+     * facing.
+     *
+     * Ordered by location then deck position so the front end can group the
+     * offer, hands, Follower row and draw deck stably. The card face
+     * (bgPosX/bgPosY) comes from the persisted deck (follower_deck, seeded by
+     * setupFollowerDeck from FollowerCards), so the DOM always matches the
+     * backend representation (mirroring getForumAreaState / getEstateGridState).
+     *
+     * @return array<int, array{
+     *     id: string, name: string, type: string, deckPosition: int,
+     *     location: string, locationArg: int, ownerPlayerId: int, facing: int,
+     *     bgPosX: float, bgPosY: float}>
+     */
+    public function getFollowerDeckState(): array
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT follower_id_str, follower_name, type, deck_position, location, " .
+            "location_arg, owner_player_id, facing, bg_pos_x, bg_pos_y " .
+            "FROM follower_deck ORDER BY location, deck_position"
+        );
+
+        // Coerce numerics to real types (the DB returns strings) so the JSON
+        // sent to the front end carries real numbers, matching FollowerCards.
+        $state = [];
+        if (is_array($rows)) {
+            foreach ($rows as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $state[] = [
+                    'id'            => (string)$row['follower_id_str'],
+                    'name'          => (string)$row['follower_name'],
+                    'type'          => (string)$row['type'],
+                    'deckPosition'  => (int)$row['deck_position'],
+                    'location'      => (string)$row['location'],
+                    'locationArg'   => (int)$row['location_arg'],
+                    'ownerPlayerId' => (int)$row['owner_player_id'],
+                    'facing'        => (int)$row['facing'],
+                    'bgPosX'        => (float)$row['bg_pos_x'],
+                    'bgPosY'        => (float)$row['bg_pos_y'],
+                ];
+            }
+        }
+
+        return $state;
+    }
+
     /*
      * Gather all information about current game situation (visible by the current player).
      *
@@ -1842,8 +1935,14 @@ class Game extends \Bga\GameFramework\Table
         // empty). The row/column resource labels come from PlayerBoard.
         $result["estateGrids"] = $this->getEstateGridState();
 
-        // TODO: Followers, ships, hippodrome tokens and the Mosaic board (plus
-        // the per-turn action state) are not modelled yet.
+        // The full Follower deck state: all 40 cards with their current
+        // location (deck / offer / hand / row / discard), owner and facing
+        // (seeded by setupFollowerDeck, moved by the later Recruit / offer
+        // logic). The card face sprite cell comes from FollowerCards.
+        $result["followerDeck"] = $this->getFollowerDeckState();
+
+        // TODO: ships, hippodrome tokens and the Mosaic board (plus the per-turn
+        // action state) are not modelled yet.
 
         return $result;
     }
@@ -1930,6 +2029,10 @@ class Game extends \Bga\GameFramework\Table
 
         // Setup the Emperor tile stack (full shuffled order, top shown at the stack position)
         $this->setupEmperorStack();
+
+        // Setup the Follower draw deck (all 40 cards shuffled, top first, all in
+        // the deck; dealt into hands / the offer as the game progresses).
+        $this->setupFollowerDeck();
 
         // Activate the first player (First Player Token holder) once everything
         // has been initialized and ready. The first player is the active player
