@@ -186,6 +186,31 @@ namespace Bga\GameFramework {
                 return [['n' => $n]];
             }
 
+            // getForumPlacements: SELECT `player_id`, `col`, `row`, `kind`,
+            // `placed_order` FROM `forum_placement` WHERE round = N ORDER BY
+            // placed_order. Return the full placement rows (ALL kinds) for the
+            // round, ordered by placed_order (the query's ORDER BY). Matched BEFORE
+            // the isCellOccupied catch-all below (which answers any `FROM
+            // forum_placement` query with a single id).
+            if (preg_match('/SELECT\s+`player_id`\s*,\s*`col`\s*,\s*`row`\s*,\s*`kind`\s*,\s*`placed_order`\s+FROM\s+`forum_placement`/i', $sql)) {
+                $round = self::intFrom($sql, '`round`\s*=\s*(\d+)');
+                $rows = [];
+                foreach (self::$forumPlacement as $r) {
+                    if ($r['round'] !== $round) {
+                        continue;
+                    }
+                    $rows[] = [
+                        'player_id'    => $r['player_id'],
+                        'col'          => $r['col'],
+                        'row'          => $r['row'],
+                        'kind'         => $r['kind'],
+                        'placed_order' => $r['placed_order'],
+                    ];
+                }
+                usort($rows, static fn ($a, $b) => $a['placed_order'] <=> $b['placed_order']);
+                return $rows;
+            }
+
             // isCellOccupied: SELECT `id` FROM `forum_placement` WHERE round=X col=Y row=Z
             if (preg_match('/FROM\s+`forum_placement`/i', $sql)) {
                 $round = self::intFrom($sql, '`round`\s*=\s*(\d+)');
@@ -275,6 +300,7 @@ namespace Bga\GameFramework {
 
 namespace {
     use Bga\Games\NovaRoma\Game;
+    use Bga\Games\NovaRoma\ForumArea;
     use Bga\GameFramework\BgaStub;
     use Bga\GameFramework\Table;
 
@@ -690,6 +716,97 @@ namespace {
     $g->addPatricians(1, 3);
     assert_true($g->getPatricians(1) === 3, 'addPatricians refreshes the supply (Cleanup recall)', $failures, $checks);
     assert_true($g->setPatricians(1, -5) === 0, 'setPatricians floors a negative value at 0', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 8. getForumPlacements — the persistent Forum layer (Patricians now; a
+    //    Legionnaire later). This is the data guarantee behind the fix for the
+    //    marker vanishing at turn end: the layer reads the forum_placement table,
+    //    NOT the current_turn global, so a placed Patrician survives the turn
+    //    ending (clearCurrentTurn, as actEndTurn does before NextPlayer) and is
+    //    visible on every subsequent turn until the Cleanup phase clears the round.
+    // -----------------------------------------------------------------------
+    echo "\n[8] getForumPlacements — the persistent Forum layer\n";
+
+    // Nothing placed yet -> an empty layer.
+    $g = make_game();
+    assert_true($g->getForumPlacements() === [], 'no placements -> an empty layer', $failures, $checks);
+
+    // A single placed Patrician is returned with its full record and board coords
+    // (from ForumArea::emperorGridPosition, the shared 4x4 grid).
+    $g = make_game();
+    $g->placePatrician(1, 2, 1);
+    $placements = $g->getForumPlacements();
+    assert_true(count($placements) === 1, 'one Patrician -> one placement', $failures, $checks);
+    $p = $placements[0];
+    assert_true($p['playerId'] === 1, 'the placement carries the placing player', $failures, $checks);
+    assert_true($p['col'] === 2 && $p['row'] === 1, 'the placement carries its grid cell (2,1)', $failures, $checks);
+    assert_true($p['kind'] === 1, 'a Patrician is kind 1', $failures, $checks);
+    assert_true($p['placedOrder'] === 1, 'the first placement is order 1', $failures, $checks);
+    $cell = ForumArea::emperorGridPosition(2, 1);
+    assert_true($p['left'] === $cell['x'] && $p['top'] === $cell['y'], 'the placement carries its board coords (emperorGridPosition)', $failures, $checks);
+
+    // THE REGRESSION: the layer is the persistent forum_placement table, NOT the
+    // current_turn global. Place a Patrician (as a turn would), then clear the
+    // turn (as actEndTurn does before handing off to NextPlayer) — the placement
+    // must still be returned, so the front end can keep the marker on the Forum
+    // for the next player's turn.
+    $g = make_game();
+    $g->placePatrician(1, 0, 0);
+    $g->setCurrentTurn([
+        'player_id'         => 1,
+        'patrician_col'     => 0,
+        'patrician_row'     => 0,
+        'col_action_id_str' => 'action-recruit',
+        'col_action_status' => Game::TURN_ACTION_PERFORMED,
+        'row_action_id_str' => 'action-race',
+        'row_action_status' => Game::TURN_ACTION_PERFORMED,
+        'achievement_claimed' => 0,
+    ]);
+    assert_true(count($g->getForumPlacements()) === 1, 'the placement is visible while its turn is active', $failures, $checks);
+    $g->clearCurrentTurn(); // actEndTurn clears the turn before NextPlayer.
+    assert_true($g->getCurrentTurn() === [], 'the turn is cleared (actEndTurn)', $failures, $checks);
+    $placements = $g->getForumPlacements();
+    assert_true(count($placements) === 1, 'the Patrician survives the turn ending (not tied to current_turn)', $failures, $checks);
+    assert_true($placements[0]['col'] === 0 && $placements[0]['row'] === 0, 'the surviving placement is at (0,0)', $failures, $checks);
+
+    // Multiple placements come back in placed_order (placement) order.
+    $g = make_game();
+    $g->placePatrician(1, 0, 0);
+    $g->placePatrician(2, 1, 2);
+    $g->placePatrician(3, 3, 3);
+    $placements = $g->getForumPlacements();
+    assert_true(count($placements) === 3, 'three Patricians -> three placements', $failures, $checks);
+    $orders = array_map(static fn ($r) => $r['placedOrder'], $placements);
+    assert_true($orders === [1, 2, 3], 'placements are ordered by placed_order', $failures, $checks);
+    $cells = array_map(static fn ($r) => [$r['col'], $r['row']], $placements);
+    assert_true($cells === [[0, 0], [1, 2], [3, 3]], 'placements are in placement order (by placed_order)', $failures, $checks);
+
+    // The layer is kind-agnostic: a Legionnaire (kind 2) is returned too (with
+    // its kind), so the front end can render both — it filters by kind itself.
+    $g = make_game();
+    $g->placePatrician(1, 0, 0);
+    Table::$forumPlacement[] = ['round' => 1, 'player_id' => 2, 'col' => 1, 'row' => 1, 'kind' => 2, 'placed_order' => 2];
+    $placements = $g->getForumPlacements();
+    assert_true(count($placements) === 2, 'a Patrician and a Legionnaire both appear in the layer', $failures, $checks);
+    assert_true($placements[1]['kind'] === 2, 'the Legionnaire is returned with kind 2', $failures, $checks);
+    assert_true($placements[1]['playerId'] === 2, 'the Legionnaire carries its placing player', $failures, $checks);
+
+    // The layer is scoped to the round: a Patrician placed in round 1 is not in
+    // round 2's layer (the Cleanup phase clears the round, so a fresh round
+    // starts empty).
+    $g = make_game();
+    $g->placePatrician(1, 0, 0);
+    assert_true(count($g->getForumPlacements()) === 1, 'round 1 has its Patrician', $failures, $checks);
+    $g->setRound(2);
+    assert_true($g->getForumPlacements() === [], 'round 2 has no placements (round scoping)', $failures, $checks);
+    $g->setRound(1);
+    assert_true(count($g->getForumPlacements()) === 1, 'round 1 still has its Patrician after leaving it', $failures, $checks);
+
+    // resetForumPlacements (the Cleanup step) empties the layer for the round.
+    $g = make_game();
+    $g->placePatrician(1, 0, 0);
+    $g->resetForumPlacements();
+    assert_true($g->getForumPlacements() === [], 'resetForumPlacements (Cleanup) empties the layer', $failures, $checks);
 
     // -----------------------------------------------------------------------
     // Summary

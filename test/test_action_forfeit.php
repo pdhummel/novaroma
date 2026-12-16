@@ -611,12 +611,17 @@ namespace {
     assert_true($g->gamestate->activeNextPlayer === [], 'NextPlayer does NOT activate a next player when the round is complete', $failures, $checks);
 
     // -----------------------------------------------------------------------
-    // 6. getArgs carries the placed Patrician (with board coords) and each
-    //    action's power — so the front end keeps the Patrician visible while an
-    //    action is performed (the action sub-state redraws it from its `patrician`
-    //    arg) and labels its buttons "Trade (2)".
+    // 6. getArgs carries the placed Patrician's cell (patricianCol/patricianRow,
+    //    which gate the turn UI) and each action's power — so the front end knows
+    //    the Patrician is placed (and can label its buttons "Trade (2)").
+    //
+    //    The Patrician MARKER itself is NOT in getArgs anymore: it is a persistent
+    //    Forum layer (Game::getForumPlacements, rendered in setup() and added live
+    //    via the "patricianPlaced" notification), so it survives the turn ending
+    //    and is visible on every player's turn until Cleanup. That layer is tested
+    //    in test_game_forum.php (section 8).
     // -----------------------------------------------------------------------
-    echo "\n[6] getArgs carries the Patrician and the action powers\n";
+    echo "\n[6] getArgs carries the Patrician gate and the action powers\n";
 
     // A turn with a Patrician at (0,0): the column action is slot 0 (recruit), the
     // row action is slot 4 (race). The Patrician is in forum_placement (so the
@@ -626,12 +631,10 @@ namespace {
     Table::$forumAction = canonicalForum();
     $g->placePatrician(1, 0, 0);
     make_turn($g, 'action-recruit', 'action-race');
-    $cell = ForumArea::emperorGridPosition(0, 0);
 
     $args = (new ForumTurn($g))->getArgs();
-    assert_true($args['patrician'] !== null, 'ForumTurn::getArgs carries the placed Patrician', $failures, $checks);
-    assert_true($args['patrician']['col'] === 0 && $args['patrician']['row'] === 0, 'the Patrician carries its grid cell (0,0)', $failures, $checks);
-    assert_true($args['patrician']['left'] === $cell['x'] && $args['patrician']['top'] === $cell['y'], 'the Patrician carries its board coords (emperorGridPosition)', $failures, $checks);
+    assert_true($args['patricianCol'] === 0 && $args['patricianRow'] === 0, 'ForumTurn::getArgs carries the Patrician gate (col/row)', $failures, $checks);
+    assert_true(!array_key_exists('patrician', $args), 'ForumTurn::getArgs no longer carries a Patrician marker (it is the persistent layer)', $failures, $checks);
     assert_true($args['colActionPower'] === 1, 'the column action (recruit) has power 1 (1 Patrician, no Emperor)', $failures, $checks);
     assert_true($args['rowActionPower'] === 1, 'the row action (race) has power 1 (1 Patrician, no Emperor)', $failures, $checks);
 
@@ -646,31 +649,28 @@ namespace {
     assert_true($args['colActionPower'] === 2, 'the Emperor in column 0 adds +1 to the column action (power 2)', $failures, $checks);
     assert_true($args['rowActionPower'] === 1, 'the Emperor in column 0 does not add to the row-0 action (power 1)', $failures, $checks);
 
-    // Before a Patrician is placed (an empty turn), there is no Patrician and no
+    // Before a Patrician is placed (an empty turn), there is no gate and no
     // power (the action ids are null).
     $g = make_game();
     Table::$forumAction = canonicalForum();
     $args = (new ForumTurn($g))->getArgs();
-    assert_true($args['patrician'] === null, 'an empty turn has no Patrician', $failures, $checks);
+    assert_true($args['patricianCol'] === null && $args['patricianRow'] === null, 'an empty turn has no Patrician gate', $failures, $checks);
     assert_true($args['colActionPower'] === null, 'an empty turn has no column-action power', $failures, $checks);
     assert_true($args['rowActionPower'] === null, 'an empty turn has no row-action power', $failures, $checks);
 
-    // The action sub-state's getArgs carries the Patrician + the active action's
-    // power, so the front end keeps the Patrician visible while the action is
-    // performed (and shows its power). Enter the recruit action (marks it active),
-    // then read the sub-state's args.
+    // The action sub-state's getArgs carries the active action's power (and the
+    // acting player) — but NOT the Patrician (it is the persistent layer). Enter
+    // the recruit action (marks it active), then read the sub-state's args.
     $g = make_game();
     Table::$forumAction = canonicalForum();
     $g->placePatrician(1, 0, 0);
     make_turn($g, 'action-recruit', 'action-race');
     (new ForumTurn($g))->actPerformAction('action-recruit', 1);
-    $cell = ForumArea::emperorGridPosition(0, 0);
     $args = (new TradeAction($g))->getArgs();
     assert_true($args['actionId'] === 'action-recruit', 'the sub-state getArgs carries the active action id', $failures, $checks);
     assert_true($args['playerId'] === 1, 'the sub-state getArgs carries the acting player', $failures, $checks);
     assert_true($args['power'] === 1, 'the sub-state getArgs carries the active action power (1)', $failures, $checks);
-    assert_true($args['patrician'] !== null && $args['patrician']['col'] === 0 && $args['patrician']['row'] === 0, 'the sub-state getArgs carries the placed Patrician (0,0)', $failures, $checks);
-    assert_true($args['patrician']['left'] === $cell['x'] && $args['patrician']['top'] === $cell['y'], 'the sub-state getArgs carries the Patrician board coords', $failures, $checks);
+    assert_true(!array_key_exists('patrician', $args), 'the sub-state getArgs no longer carries a Patrician marker (it is the persistent layer)', $failures, $checks);
 
     // -----------------------------------------------------------------------
     // Summary

@@ -84,24 +84,16 @@ class ForumTurn extends GameState
             }
         }
 
-        // The placed Patrician's cell (with board coordinates) for rendering, or
-        // null before it is placed.
-        $patrician = null;
-        if (($turn['patrician_col'] ?? null) !== null && ($turn['patrician_row'] ?? null) !== null) {
-            $cell = ForumArea::emperorGridPosition((int)$turn['patrician_col'], (int)$turn['patrician_row']);
-            $patrician = [
-                'col'  => (int)$turn['patrician_col'],
-                'row'  => (int)$turn['patrician_row'],
-                'left' => $cell['x'],
-                'top'  => $cell['y'],
-            ];
-        }
-
         return [
             'playerId'           => $playerId,
+            // The placed Patrician's cell (col/row only) gates the turn UI: the
+            // clickable grid and the action controls appear only once it is placed.
+            // The marker itself is NOT drawn here — it is a persistent Forum layer
+            // (gamedatas.forumPlacements, rendered in setup() and added live via the
+            // "patricianPlaced" notification), so it survives the turn ending and
+            // is visible on every subsequent turn until the Cleanup phase.
             'patricianCol'       => $turn['patrician_col'] ?? null,
             'patricianRow'       => $turn['patrician_row'] ?? null,
-            'patrician'          => $patrician,
             'colActionId'        => $turn['col_action_id_str'] ?? null,
             'colActionStatus'    => $turn['col_action_status'] ?? null,
             // The power of each unlocked action (rulebook p.7), so the front end
@@ -343,13 +335,19 @@ class ForumTurn extends GameState
 
     /**
      * The in-progress turn, shaped for the front end as a notification payload —
-     * the same view getArgs returns (the placed Patrician with board coordinates
-     * plus the two unlocked actions and their statuses, and whether an
-     * Achievement was claimed), plus the acting player's name.
+     * the placed Patrician with board coordinates (now for the PERSISTENT Forum
+     * layer, see below), the two unlocked actions and their statuses, and whether
+     * an Achievement was claimed, plus the acting player's name.
      *
      * The in-state actions (place / claim) stay in ForumTurn, so they
      * notify the front end with this payload to re-render the turn without a
      * state transition (BGA does not re-run onEnteringState on a no-op action).
+     *
+     * The `patrician` here (with board coordinates) is what the "patricianPlaced"
+     * notification adds to the persistent Forum layer (gamedatas.forumPlacements is
+     * only loaded at setup, so a live placement must carry its own coordinates):
+     * placing a Patrician stays in ForumTurn, and the marker is a board element
+     * that must persist for the whole round, not a per-turn element.
      *
      * @param int $playerId the acting player (whose name is attached)
      * @return array<string, mixed>
@@ -359,7 +357,9 @@ class ForumTurn extends GameState
         $turn = $this->game->getCurrentTurn();
 
         // The placed Patrician's cell with board coordinates (null before it is
-        // placed), mirroring getArgs.
+        // placed). The "patricianPlaced" notification uses this to add the marker
+        // to the persistent Forum layer (gamedatas.forumPlacements is only loaded
+        // at setup, so a live placement must carry its own coordinates).
         $patrician = null;
         if (($turn['patrician_col'] ?? null) !== null && ($turn['patrician_row'] ?? null) !== null) {
             $cell = ForumArea::emperorGridPosition((int)$turn['patrician_col'], (int)$turn['patrician_row']);

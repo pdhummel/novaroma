@@ -21,7 +21,6 @@ namespace Bga\Games\NovaRoma;
 use Bga\GameFramework\States\GameState;
 use Bga\GameFramework\States\PossibleAction;
 use Bga\GameFramework\UserException;
-use Bga\Games\NovaRoma\ForumArea;
 use Bga\Games\NovaRoma\States\ForumTurn;
 
 /**
@@ -75,13 +74,12 @@ abstract class ActionStateBase extends GameState
     /**
      * The sub-state's state args for the front end: the action id being performed
      * (the active action set by ForumTurn::actPerformAction), the acting player,
-     * the action's power (rulebook p.7), and the placed Patrician with its board
-     * coordinates. The Patrician is sent so the front end keeps it visible on the
-     * Forum while the action is performed: ForumTurn drew it, but BGA does not
-     * persist DOM elements across the transition, so the sub-state must redraw it
-     * from this arg (the Patrician stays for the whole turn — it is only removed
-     * in Cleanup, not when an action is selected). The real actions will add their
-     * power-dependent sub-choices here (design doc §4.4).
+     * and the action's power (rulebook p.7). The placed Patrician is NOT sent
+     * here: it is a persistent Forum layer (gamedatas.forumPlacements, rendered in
+     * setup() and added live via the "patricianPlaced" notification), so it stays
+     * on the board on its own — the sub-state neither draws nor removes it, and it
+     * is never lost when the turn ends (it is recalled only in Cleanup). The real
+     * actions will add their power-dependent sub-choices here (design doc §4.4).
      *
      * @return array<string, mixed>
      */
@@ -91,25 +89,10 @@ abstract class ActionStateBase extends GameState
         $playerId = (int) ($turn['player_id'] ?? 0);
         $activeAction = $this->game->getActiveAction();
 
-        // The placed Patrician's cell with board coordinates (null before it is
-        // placed — should not happen here, since an action is only entered after
-        // the Patrician is placed). Mirrors ForumTurn::getArgs' `patrician`.
-        $patrician = null;
-        if (($turn['patrician_col'] ?? null) !== null && ($turn['patrician_row'] ?? null) !== null) {
-            $cell = ForumArea::emperorGridPosition((int)$turn['patrician_col'], (int)$turn['patrician_row']);
-            $patrician = [
-                'col'  => (int)$turn['patrician_col'],
-                'row'  => (int)$turn['patrician_row'],
-                'left' => $cell['x'],
-                'top'  => $cell['y'],
-            ];
-        }
-
         return [
             'actionId'  => $activeAction,
             'playerId'  => $playerId,
             'power'     => $this->game->actionPowerOrNull($playerId, $activeAction),
-            'patrician' => $patrician,
         ];
     }
 

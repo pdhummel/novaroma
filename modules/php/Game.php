@@ -878,6 +878,56 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
+     * Every piece placed on the Forum this round (Patricians now; a Legionnaire in
+     * the 2P / Solo variants, a later step), shaped for the front end from the
+     * `forum_placement` table — the same single source of truth the placement
+     * helper writes (placePatrician) and the occupancy / power helpers read
+     * (isCellOccupied, actionPower). Each entry carries its board coordinates
+     * (from ForumArea::emperorGridPosition, the shared 4x4 grid the Emperor also
+     * occupies) so the front end can render it verbatim, and its placing player /
+     * kind so the front end can colour the marker.
+     *
+     * This is what makes the placed Patricians persist on the Forum for the whole
+     * round (until the Cleanup phase recalls them): the front end renders this
+     * layer in setup() (from gamedatas.forumPlacements) and adds to it live via the
+     * "patricianPlaced" notification — it is NOT redrawn per turn, so a Patrician
+     * stays visible once placed rather than vanishing when its turn ends.
+     *
+     * Ordered by `placed_order` (the placement order within the round).
+     *
+     * @return array<int, array{playerId:int,col:int,row:int,kind:int,placedOrder:int,left:float,top:float}>
+     */
+    public function getForumPlacements(): array
+    {
+        $round = (int) $this->bga->globals->get('round', 1);
+        $rows = $this->getCollectionFromDb(
+            "SELECT `player_id`, `col`, `row`, `kind`, `placed_order` " .
+            "FROM `forum_placement` WHERE `round` = " . (int) $round .
+            " ORDER BY `placed_order`"
+        );
+
+        // Coerce numeric fields (the DB returns strings) and attach the board
+        // coordinates, mirroring getForumAreaState / getEmperorPlacement.
+        $placements = [];
+        foreach ($rows as $row) {
+            $col = (int) $row['col'];
+            $gridRow = (int) $row['row'];
+            $cell = ForumArea::emperorGridPosition($col, $gridRow);
+            $placements[] = [
+                'playerId'    => (int) $row['player_id'],
+                'col'         => $col,
+                'row'         => $gridRow,
+                'kind'        => (int) $row['kind'],
+                'placedOrder' => (int) $row['placed_order'],
+                'left'        => $cell['x'],
+                'top'         => $cell['y'],
+            ];
+        }
+
+        return $placements;
+    }
+
+    /**
      * The action id occupying a given Forum slot (from the shuffled forum_action
      * table laid down at setup). All 8 slots are filled at setup, so this should
      * never be null in play; null is returned defensively.
@@ -1929,6 +1979,14 @@ class Game extends \Bga\GameFramework\Table
 
         // Get the Emperor currently placed on the Forum this round, if any.
         $result["emperorPlacement"] = $this->getEmperorPlacement();
+
+        // The pieces placed on the Forum this round (Patricians now; a Legionnaire
+        // in the 2P / Solo variants, later). This persistent layer is what keeps a
+        // placed Patrician visible for the whole round — it is rendered in setup()
+        // and added live via the "patricianPlaced" notification, not redrawn per
+        // turn — so it survives the trip through NextPlayer to the next player's
+        // turn (it is only cleared in Cleanup). See getForumPlacements.
+        $result["forumPlacements"] = $this->getForumPlacements();
 
         // The 3x3 Estate tile grid (the Production Area) on each player's board,
         // keyed by player id (every player gets a full 9-cell grid, even when

@@ -53,6 +53,23 @@
  * @property {number} bgPosY     sprite background-position Y, %
  */
 /**
+ * A piece placed on the Forum this round (a Patrician; a Legionnaire in the 2P /
+ * Solo variants, later), as produced by the backend (Game::getForumPlacements,
+ * from the forum_placement table). The front end renders these verbatim on a
+ * PERSISTENT Forum layer (in setup, added live via the "patricianPlaced"
+ * notification) so a placed Patrician stays on the board for the whole round
+ * (until Cleanup recalls it) — it is NOT redrawn per turn.
+ *
+ * @typedef {Object} ForumPlacement
+ * @property {number} playerId    the placing player's id
+ * @property {number} col         Forum grid column 0-3
+ * @property {number} row         Forum grid row 0-3
+ * @property {number} kind        1 = patrician, 2 = legionnaire
+ * @property {number} placedOrder the placement order within the round
+ * @property {number} left        board X position, % of board
+ * @property {number} top         board Y position, % of board
+ */
+/**
  * A Forum position where the Emperor may be placed, as produced by the backend
  * (ForumArea::emperorGridPosition, via Game::getEmperorTopTile /
  * EmperorPhase::getArgs). left/top are the board % coordinates of the grid cell.
@@ -114,6 +131,7 @@
  *   forumActionPlacement: ForumActionPlacement[],
  *   emperorTopTile: EmperorTopTile | null,
  *   emperorPlacement: EmperorPlacement | null,
+ *   forumPlacements: ForumPlacement[],
  *   estateGrids: { [playerId: number]: EstateGridCell[] }
  * }} NovaRomaGamedatas
  */
@@ -232,7 +250,6 @@ class EmperorPhase {
  * @property {number}           playerId             the active player's id
  * @property {number|null}      patricianCol         column of the placed Patrician (null before placement)
  * @property {number|null}      patricianRow         row of the placed Patrician (null before placement)
- * @property {{col:number,row:number,left:number,top:number}|null} patrician the placed Patrician with board coords (null before placement)
  * @property {string|null}      colActionId          the column action's id (null before placement)
  * @property {number|null}      colActionStatus      0 pending, 1 performed, 2 forfeited
  * @property {number|null}      colActionPower       the column action's power, rulebook p.7 (null before placement)
@@ -267,26 +284,26 @@ class EmperorPhase {
 
 /**
  * An action sub-state's args (ActionStateBase::getArgs): the action being
- * performed, the acting player, the action's power, and the placed Patrician
- * (with board coords) so the front end keeps it visible on the Forum while the
- * action is performed.
+ * performed, the acting player, and the action's power. The placed Patrician is
+ * NOT sent — it is a persistent Forum layer (gamedatas.forumPlacements, rendered
+ * in setup() and added live via the "patricianPlaced" notification), so the
+ * sub-state neither draws nor removes it.
  *
  * @typedef {Object} ActionSubStateArgs
  * @property {string|null}   actionId   the active action's id (e.g. "action-trade")
  * @property {number}        playerId   the acting player's id
  * @property {number|null}   power      the action's power, rulebook p.7 (null if unknown)
- * @property {{col:number,row:number,left:number,top:number}|null} patrician the placed Patrician with board coords
  */
 
 /**
- * Render the placed Patrician marker on its Forum grid cell, returning the
- * created element (or null when there is no placed Patrician). Shared by
- * ForumTurn and the action sub-states (ActionStateBase): each renders it during
- * its own state and removes it on leaving, so the marker is visible throughout a
- * turn (the turn AND the action sub-states — it is never removed when an action
- * is selected) and never duplicated. The marker uses the placing player's
- * coloured figure (img/<colour>-patrician.png), resolved the same way as the
- * player-board resource overlay (the image is chosen in CSS via [data-board]).
+ * Render a placed Patrician marker on its Forum grid cell, returning the created
+ * element (or null when there is no placed Patrician). Used by the PERSISTENT
+ * Forum layer (Game#renderForumPlacement, called from setup() and the
+ * "patricianPlaced" notification): the marker is a board element that stays for
+ * the whole round (until Cleanup recalls it), NOT a per-turn element. It uses the
+ * placing player's coloured figure (img/<colour>-patrician.png), resolved the same
+ * way as the player-board resource overlay (the image is chosen in CSS via
+ * [data-board]).
  *
  * @param {Game} game
  * @param {{col:number,row:number,left:number,top:number}|null} patrician the placed Patrician with board coords (null before placement)
@@ -357,8 +374,6 @@ class ForumTurn {
         this.bga = bga;
         /** @type {HTMLElement[]} highlighted unoccupied cells to remove */
         this._cellEls = [];
-        /** @type {HTMLElement|null} the placed-Patrician marker to remove */
-        this._patricianEl = null;
         /** @type {HTMLElement|null} the turn action bar to remove */
         this._barEl = null;
     }
@@ -374,9 +389,15 @@ class ForumTurn {
     /**
      * Render the whole turn UI (idempotent): clear any previous turn elements,
      * set the status-bar title, then draw the clickable grid (before the
-     * Patrician is placed), the placed Patrician, the in-game turn bar (the
-     * per-action PROGRESS only), and the turn's CONTROLS in the top status bar
-     * (Perform / Claim Achievement / End Turn — see renderActionButtons).
+     * Patrician is placed), the in-game turn bar (the per-action PROGRESS only),
+     * and the turn's CONTROLS in the top status bar (Perform / Claim Achievement
+     * / End Turn — see renderActionButtons).
+     *
+     * The placed Patrician is NOT drawn here: it is a persistent Forum layer
+     * (gamedatas.forumPlacements, rendered in setup() and added live via the
+     * "patricianPlaced" notification), so it stays on the board for the whole
+     * round and is visible on every turn — not just the placing player's. Only
+     * patricianCol/patricianRow (whether it is placed) gate the turn UI.
      *
      * Called by the framework on state entry, and (via
      * Game#renderTurnFromNotification) by the in-state action notifications
@@ -410,7 +431,6 @@ class ForumTurn {
         }
 
         this.renderGrid(args, isCurrentPlayerActive);
-        this.renderPatrician(args);
         this.renderActionBar(args, isCurrentPlayerActive);
         this.renderActionButtons(args, isCurrentPlayerActive);
     }
@@ -423,12 +443,15 @@ class ForumTurn {
         this.clearElements();
     }
 
-    /** Remove every element this state rendered (cells, Patrician, action bar). */
+    /**
+     * Remove every element this state rendered (the clickable cells and the
+     * in-game turn bar). The placed Patrician is NOT cleared here: it is a
+     * persistent Forum layer that must survive the turn ending, so it is left on
+     * the board (recalled only in Cleanup).
+     */
     clearElements() {
         this._cellEls.forEach((el) => el.remove());
         this._cellEls = [];
-        this._patricianEl?.remove();
-        this._patricianEl = null;
         this._barEl?.remove();
         this._barEl = null;
     }
@@ -466,18 +489,6 @@ class ForumTurn {
             board.appendChild(el);
             this._cellEls.push(el);
         });
-    }
-
-    /**
-     * Render the placed Patrician marker on its Forum grid cell (all players see
-     * it; it reflects the backend's placed Patrician, so spectators see it too).
-     * The marker is drawn by the shared {@link renderForumPatrician} so the action
-     * sub-states can redraw the very same marker while an action is performed.
-     *
-     * @param {ForumTurnArgs} args
-     */
-    renderPatrician(args) {
-        this._patricianEl = renderForumPatrician(this.game, args.patrician, args.playerId);
     }
 
     /**
@@ -709,11 +720,10 @@ class ForumTurn {
  * completion, alongside this Forfeit.) Each concrete action subclass overrides
  * actionLabel() to name itself.
  *
- * The sub-state also keeps the placed Patrician visible on the Forum while the
- * action is performed (it redraws the marker from its `patrician` arg, since BGA
- * does not persist DOM elements across the transition, and removes it on
- * leaving — the return to ForumTurn redraws it). The Patrician is never removed
- * when an action is selected; it stays for the whole turn.
+ * The sub-state does NOT draw or remove the placed Patrician: it is a persistent
+ * Forum layer (gamedatas.forumPlacements, rendered in setup() and added live via
+ * the "patricianPlaced" notification) that stays on the board for the whole round,
+ * so it is simply left untouched across the transition to and from the sub-state.
  */
 class ActionStateBase {
     /**
@@ -723,8 +733,6 @@ class ActionStateBase {
     constructor(game, bga) {
         this.game = game;
         this.bga = bga;
-        /** @type {HTMLElement|null} the placed-Patrician marker to remove on leaving */
-        this._patricianEl = null;
     }
 
     /**
@@ -742,28 +750,7 @@ class ActionStateBase {
         const label = args.power == null ? name : `${name} (${args.power})`;
         this.bga.statusBar.setTitle(`${label} action — ${who}`);
 
-        // Keep the placed Patrician visible on the Forum while the action is
-        // performed: it was drawn by ForumTurn, but BGA does not persist DOM
-        // elements across the transition, so the sub-state redraws it from its
-        // arg (the Patrician stays for the whole turn; it is only removed in
-        // Cleanup, never when an action is selected). All players see it (it is a
-        // board element).
-        this._patricianEl = renderForumPatrician(this.game, args.patrician, args.playerId);
-
         this.renderActionButtons(isCurrentPlayerActive);
-    }
-
-    /**
-     * Remove the Patrician marker this sub-state drew when leaving (the return to
-     * ForumTurn redraws it, so it stays visible across the whole turn). Without
-     * this the marker would be duplicated on the return to ForumTurn.
-     *
-     * @param {ActionSubStateArgs} args
-     * @param {boolean} isCurrentPlayerActive
-     */
-    onLeavingState(args, isCurrentPlayerActive) {
-        this._patricianEl?.remove();
-        this._patricianEl = null;
     }
 
     /**
@@ -979,6 +966,14 @@ export class Game {
         this.setupEmperorStack();
         this.setupEmperorPlacement();
 
+        // Set up the pieces already placed on the Forum this round (Patricians; a
+        // Legionnaire in the 2P / Solo variants, later). This persistent layer is
+        // what keeps a placed Patrician on the board for the whole round (until
+        // Cleanup) — it is NOT redrawn per turn, so it survives the trip through
+        // NextPlayer to the next player's turn. New placements are added live via
+        // the "patricianPlaced" notification.
+        this.setupForumPlacements();
+
         // Setup game notifications to handle (see "setupNotifications" method below)
         this.setupNotifications();
 
@@ -1168,6 +1163,81 @@ export class Game {
         const placed = gd.emperorPlacement || null;
         // Face up before the Emperor is placed this round; face-down afterwards.
         this.renderEmperorTile(tile, placed === null);
+    }
+
+    // -------------------------------------------------------------------------
+    // Forum placements (the persistent Patrician / Legionnaire layer).
+    // -------------------------------------------------------------------------
+
+    /**
+     * Render the pieces already placed on the Forum this round (Patricians now;
+     * a Legionnaire in the 2P / Solo variants, later) from gamedatas.forumPlacements
+     * (Game::getForumPlacements, the forum_placement table).
+     *
+     * This is a PERSISTENT board layer, like the action tiles and the Emperor
+     * figure: it is drawn once here in setup() and then kept in sync live — a new
+     * Patrician is added by the "patricianPlaced" notification
+     * (notif_patricianPlaced), and the whole layer is cleared + redrawn here on a
+     * page refresh (setup re-runs). Crucially it is NOT tied to a turn, so a placed
+     * Patrician stays on the Forum for the whole round (until Cleanup recalls it)
+     * and is visible on every player's turn — this is the fix for the marker
+     * vanishing when its placing player's turn ended.
+     *
+     * Idempotent: clearForumPlacements() first, so a setup re-run (or a future
+     * "recall" notification) does not leave a stale element behind.
+     */
+    setupForumPlacements() {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return;
+        }
+        // Clear any previously rendered placements (idempotent across setup re-runs).
+        this.clearForumPlacements();
+
+        const placements = (this.gamedatas && this.gamedatas.forumPlacements) || [];
+        placements.forEach((placement) => this.renderForumPlacement(placement));
+    }
+
+    /**
+     * Render one Forum placement (a piece placed this round) on its grid cell.
+     * Only a Patrician (kind 1) is drawn in the standard game; a Legionnaire
+     * (kind 2, the 2P / Solo variant) is a later step and is skipped for now.
+     *
+     * The marker carries an extra `nr-forum-placement` class (on top of the
+     * colour-specific `.nr-patrician` from renderForumPatrician) so
+     * clearForumPlacements can find and remove every placement (e.g. on a setup
+     * re-run, or later a Cleanup "recall" notification) without tracking each
+     * element.
+     *
+     * @param {ForumPlacement} placement the placement (from gamedatas / the notification)
+     * @returns {HTMLElement|null} the marker element, or null when not drawn
+     */
+    renderForumPlacement(placement) {
+        if (!placement || placement.kind !== 1) {
+            // Only Patricians (kind 1) are placed in the standard game; a
+            // Legionnaire (kind 2) is rendered later (2P / Solo variants).
+            return null;
+        }
+        const el = renderForumPatrician(this, placement, placement.playerId);
+        if (el) {
+            // Tag it as a Forum-layer placement so clearForumPlacements can find it.
+            el.classList.add('nr-forum-placement');
+        }
+        return el;
+    }
+
+    /**
+     * Remove every Forum placement marker currently on the board (the persistent
+     * Patrician / Legionnaire layer). Used to make setupForumPlacements idempotent
+     * (so a setup re-run does not stack duplicates) and, later, to recall all
+     * pieces in the Cleanup phase.
+     */
+    clearForumPlacements() {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return;
+        }
+        board.querySelectorAll('.nr-forum-placement').forEach((el) => el.remove());
     }
 
     // -------------------------------------------------------------------------
@@ -1645,16 +1715,30 @@ export class Game {
     }
 
     /**
-     * Handle the "patricianPlaced" notification: re-render the turn after a
-     * Patrician is placed. Placing a Patrician stays in ForumTurn (no state
-     * change), so the framework does not re-run onEnteringState; this draws the
-     * placed (coloured) Patrician and, for the active player, the turn's controls
-     * in the top status bar (Perform / Claim Achievement) plus the in-game turn
-     * bar (the per-action progress).
+     * Handle the "patricianPlaced" notification. Placing a Patrician stays in
+     * ForumTurn (no state change), so the framework does not re-run onEnteringState
+     * or setup(). Two things must happen without a refresh:
+     *   1. Add the placed (coloured) Patrician to the PERSISTENT Forum layer — it is
+     *      a board element that must stay for the whole round (recalled only in
+     *      Cleanup), not a per-turn element, so it is drawn here (not by the turn
+     *      UI). gamedatas.forumPlacements is only loaded at setup, so the payload
+     *      carries the placement's own coordinates (its `patrician`).
+     *   2. Re-render the turn UI (the action controls / progress the placement
+     *      unlocks, in the top status bar and the in-game bar).
      *
      * @param {ForumTurnNotification} args
      */
     async notif_patricianPlaced(args) {
+        if (args.patrician) {
+            this.renderForumPlacement({
+                playerId: args.player_id,
+                kind: 1,
+                col: args.patrician.col,
+                row: args.patrician.row,
+                left: args.patrician.left,
+                top: args.patrician.top,
+            });
+        }
         this.renderTurnFromNotification(args);
     }
 
@@ -1725,12 +1809,14 @@ export class Game {
         // The viewer is the active player only when they are the one whose turn
         // this is (the placing / acting player).
         const isActive = Number(this.gamedatas && this.gamedatas.me) === Number(args.player_id);
+        // The placed Patrician's cell gates the turn UI (patricianCol/patricianRow);
+        // its marker itself is drawn separately on the persistent Forum layer (see
+        // notif_patricianPlaced), so the turn args carry no `patrician` object.
         const patrician = args.patrician || null;
         const turnArgs = {
             playerId: args.player_id,
             patricianCol: patrician ? patrician.col : null,
             patricianRow: patrician ? patrician.row : null,
-            patrician: patrician,
             colActionId: args.colActionId,
             colActionStatus: args.colActionStatus,
             colActionPower: args.colActionPower,
