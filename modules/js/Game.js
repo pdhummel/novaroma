@@ -313,12 +313,14 @@ class EmperorPhase {
  * performed, the acting player, and the action's power. The placed Patrician is
  * NOT sent — it is a persistent Forum layer (gamedatas.forumPlacements, rendered
  * in setup() and added live via the "patricianPlaced" notification), so the
- * sub-state neither draws nor removes it.
+ * sub-state neither draws nor removes it. `subactionTaken` drives the Forfeit /
+ * End-Action gate: Forfeit is shown while it is false, End Action while true.
  *
  * @typedef {Object} ActionSubStateArgs
- * @property {string|null}   actionId   the active action's id (e.g. "action-trade")
- * @property {number}        playerId   the acting player's id
- * @property {number|null}   power      the action's power, rulebook p.7 (null if unknown)
+ * @property {string|null}   actionId        the active action's id (e.g. "action-trade")
+ * @property {number}        playerId        the acting player's id
+ * @property {number|null}   power           the action's power, rulebook p.7 (null if unknown)
+ * @property {boolean}       subactionTaken  whether a non-forfeit sub-action has been taken (gates Forfeit vs End Action)
  */
 
 /**
@@ -734,17 +736,23 @@ class ForumTurn {
  *
  * Each action is an ACTIVE_PLAYER sub-state entered from
  * ForumTurn::actPerformAction (which marks the action the active one and
- * transitions here) and left by its completion (Forfeit), which returns to the
- * turn. Every action offers one ALWAYS-available sub-action in the skeleton (the
- * real per-action sub-choices come later — see docs/game-states.md §4.4):
- *   - Forfeit (actForfeit): gain 1 coin (no Followers/powers), complete the action.
+ * transitions here) and left by its completion, which returns to the turn. The
+ * two completions are mutually exclusive (rulebook p.7: forfeit OR take
+ * sub-actions, not both):
+ *   - Forfeit (actForfeit): gain 1 coin (no Followers/powers), complete the
+ *     action — available only while no non-forfeit sub-action has been taken.
+ *   - End Action (actFinish): complete the action — available only after at
+ *     least one non-forfeit sub-action has been taken.
+ * A concrete subclass's non-forfeit sub-actions record progress on the backend
+ * (Game::markActionSubActionPerformed), which the sub-state's args /
+ * notifications carry as `subactionTaken`; this class uses it to switch the
+ * control from Forfeit to End Action. In the skeleton (no other sub-choices)
+ * only Forfeit is ever available (End Action is never reached).
  *
- * The Forfeit control lives in the top status bar (like ForumTurn's "Perform"
- * buttons), not an in-game bar at the bottom of the page. (No "Finish" control:
- * in the skeleton Forfeit is the only way to leave a sub-state; when the real
- * action logic is added, each action's own sub-choices will provide its
- * completion, alongside this Forfeit.) Each concrete action subclass overrides
- * actionLabel() to name itself.
+ * The control(s) live in the top status bar (like ForumTurn's "Perform"
+ * buttons), not an in-game bar at the bottom of the page. Each concrete action
+ * subclass overrides actionLabel() to name itself and, for the real actions,
+ * adds its own sub-choices alongside the Forfeit / End Action.
  *
  * The sub-state does NOT draw or remove the placed Patrician: it is a persistent
  * Forum layer (gamedatas.forumPlacements, rendered in setup() and added live via
@@ -752,6 +760,17 @@ class ForumTurn {
  * so it is simply left untouched across the transition to and from the sub-state.
  */
 class ActionStateBase {
+    /**
+     * Whether a non-forfeit sub-action has been taken in the active action (set
+     * from the sub-state args in onEnteringState and refreshed by the action's
+     * notification handlers). Drives the Forfeit / End-Action gate in
+     * renderActionButtons: Forfeit is shown only while this is false, End Action
+     * only while it is true.
+     *
+     * @type {boolean}
+     */
+    _subactionTaken = false;
+
     /**
      * @param {Game} game
      * @param {Bga} bga
@@ -766,6 +785,8 @@ class ActionStateBase {
      * @param {boolean} isCurrentPlayerActive
      */
     onEnteringState(args, isCurrentPlayerActive) {
+        // The Forfeit / End-Action gate (from the sub-state args).
+        this._subactionTaken = !!args.subactionTaken;
         // (The action name is not a standard clienttranslate placeholder, so it is
         // interpolated into a plain string rather than a _() template.)
         const who = isCurrentPlayerActive ? _('You') : _('${actplayer}');
@@ -780,12 +801,15 @@ class ActionStateBase {
     }
 
     /**
-     * Render the action sub-state's control in the top status bar: the
-     * always-available Forfeit (actForfeit: +1 coin, completes the action). Shown
+     * Render the action sub-state's control in the top status bar. The two
+     * completions are mutually exclusive (rulebook p.7: forfeit OR take
+     * sub-actions, not both): the Forfeit (actForfeit: +1 coin, completes the
+     * action) is shown only while no non-forfeit sub-action has been taken, and
+     * the End Action (actFinish: completes the action) only once one has. Shown
      * only to the active player. BGA auto-clears the status-bar buttons on a state
      * transition (the return to ForumTurn), but we clear them first so a re-entry
      * does not stack duplicates. The real per-action sub-choices are added
-     * alongside this later.
+     * alongside this later (see the concrete subclasses).
      *
      * @param {boolean} isCurrentPlayerActive
      */
@@ -794,15 +818,29 @@ class ActionStateBase {
             return;
         }
         this.bga.statusBar.removeActionButtons();
-        this.bga.statusBar.addActionButton(_('Forfeit'), () => this.onForfeit());
+        if (!this._subactionTaken) {
+            this.bga.statusBar.addActionButton(_('Forfeit'), () => this.onForfeit());
+        } else {
+            this.bga.statusBar.addActionButton(_('End Action'), () => this.onEndAction());
+        }
     }
 
     /**
      * Forfeit the active action: gain 1 coin (no Followers/powers), complete the
-     * action, return to the turn (actForfeit).
+     * action, return to the turn (actForfeit). Available only before any
+     * non-forfeit sub-action (see renderActionButtons).
      */
     onForfeit() {
         this.bga.actions.performAction('actForfeit', {}).then(() => {});
+    }
+
+    /**
+     * End the active action (actFinish, the inherited completion): mark it
+     * performed and return to the turn. Available only after at least one
+     * non-forfeit sub-action (see renderActionButtons).
+     */
+    onEndAction() {
+        this.bga.actions.performAction('actFinish', {}).then(() => {});
     }
 
     /**
@@ -828,9 +866,15 @@ class ActionStateBase {
  *     `handCount` gate). The discard pile is not visualized.
  *   - Purchase a Resource (actBuyGood): 1 Coin → 1 Good of choice, repeatable
  *     while a Coin is held (the `coins` gate).
- * Plus the two always-available completions from the base:
- *   - Forfeit (actForfeit): +1 Coin, no powers, complete the action.
- *   - End Action (actFinish): complete the action, return to the turn.
+ * The two completions from the base are mutually exclusive (rulebook p.7:
+ * forfeit OR take sub-actions, not both):
+ *   - Forfeit (actForfeit): +1 Coin, no powers, complete the action — shown only
+ *     while no sub-action above has been taken (the `_subactionTaken` gate).
+ *   - End Action (actFinish): complete the action, return to the turn — shown
+ *     only once at least one sub-action above has been taken.
+ * Each sub-action (gain / discard / purchase) records progress on the backend,
+ * which flips the gate from Forfeit to End Action via the `subactionTaken`
+ * field the "tradeChanged" notification re-sends.
  *
  * The two choices that need the player's input open a full-screen overlay (a
  * body element, like the hand-reveal popup): the discard popup (pick 2 of the
@@ -838,8 +882,8 @@ class ActionStateBase {
  * goods). Both reuse the hand-reveal popup's styling.
  *
  * Front-end args (TradeAction::getArgs / the "tradeChanged" notification): the
- * shared action args (actionId / playerId / power) plus the three button gates
- * `gained` / `coins` / `handCount`.
+ * shared action args (actionId / playerId / power / subactionTaken) plus the
+ * three button gates `gained` / `coins` / `handCount`.
  */
 class TradeAction extends ActionStateBase {
     /**
@@ -895,8 +939,9 @@ class TradeAction extends ActionStateBase {
     /**
      * Render the Trade sub-state's controls in the top status bar, gated by the
      * button gates (see _gates). Shown only to the active player. Order: the
-     * optional sub-actions first (Gain / Discard / Purchase), then the two
-     * always-available completions (Forfeit / End Action).
+     * optional sub-actions first (Gain / Discard / Purchase), then the single
+     * completion — Forfeit or End Action, mutually exclusive (the `_subactionTaken`
+     * gate): Forfeit while no sub-action has been taken, End Action once one has.
      *
      * @param {boolean} isCurrentPlayerActive
      */
@@ -928,11 +973,16 @@ class TradeAction extends ActionStateBase {
             this.bga.statusBar.addActionButton(_('Purchase a Resource'), () => this.onBuyGood());
         }
 
-        // 4. Forfeit (always available): +1 Coin, no powers, complete the action.
-        this.bga.statusBar.addActionButton(_('Forfeit'), () => this.onForfeit());
-
-        // 5. End Action (always available): complete the action, return to turn.
-        this.bga.statusBar.addActionButton(_('End Action'), () => this.onEndAction());
+        // 4/5. The completion is mutually exclusive (rulebook p.7: forfeit OR take
+        //       sub-actions, not both): Forfeit is shown only while no sub-action
+        //       has been taken, End Action only once one has.
+        if (!this._subactionTaken) {
+            // Forfeit: +1 Coin, no powers, complete the action.
+            this.bga.statusBar.addActionButton(_('Forfeit'), () => this.onForfeit());
+        } else {
+            // End Action: complete the action, return to the turn.
+            this.bga.statusBar.addActionButton(_('End Action'), () => this.onEndAction());
+        }
     }
 
     // ---- Sub-action handlers (status-bar buttons) -------------------------
@@ -960,13 +1010,9 @@ class TradeAction extends ActionStateBase {
         this.openBuyGoodPopup();
     }
 
-    /**
-     * End the Trade action (actFinish, the inherited completion): mark it
-     * performed and return to the turn.
-     */
-    onEndAction() {
-        this.bga.actions.performAction('actFinish', {}).then(() => {});
-    }
+    // (Forfeit / End Action are inherited from ActionStateBase: onForfeit /
+    // onEndAction. The completion is chosen in renderActionButtons via the
+    // _subactionTaken gate.)
 
     // ---- Overlays (discard selection + purchase) --------------------------
 
@@ -2726,17 +2772,22 @@ export class Game {
      * / buy) STAYS in the Trade sub-state (no state transition), so the framework
      * does NOT re-run onEnteringState; the status-bar buttons must be re-rendered
      * here with the fresh gates the backend re-sends (power / gained / coins /
-     * handCount) — so a used "Gain N Coins" vanishes and "Discard 2 Followers" /
-     * "Purchase a Resource" re-check their gates. The player board is redrawn
+     * handCount, plus subactionTaken) — so a used "Gain N Coins" vanishes,
+     * "Discard 2 Followers" / "Purchase a Resource" re-check their gates, and the
+     * Forfeit / End-Action switch flips (Forfeit closes, End Action opens, the
+     * moment the first sub-action is taken). The player board is redrawn
      * separately by the "resourcesChanged" notification (the same payload the
      * backend sends alongside this one).
      *
-     * @param {{playerId: number, power: number|null, gained: boolean, coins: number, handCount: number}} args
+     * @param {{playerId: number, power: number|null, gained: boolean, coins: number, handCount: number, subactionTaken: boolean}} args
      */
     async notif_tradeChanged(args) {
         // The buttons are shown only to the acting player (the one whose Trade
         // action this is); a spectator re-renders nothing.
         const isActive = Number(this.gamedatas && this.gamedatas.me) === Number(args.playerId);
+        // The fresh Forfeit / End-Action gate (a sub-action flips it), plus the
+        // button gates.
+        this.tradeAction._subactionTaken = !!args.subactionTaken;
         this.tradeAction._gates = this.tradeAction._gatesFromArgs(args);
         this.tradeAction.renderActionButtons(isActive);
     }

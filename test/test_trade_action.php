@@ -21,8 +21,11 @@
  *     tradeChanged.
  *   - All three are guarded (requireTradeActive) and throw when the active
  *     action is not the Trade action.
- *   - End Action is the inherited actFinish (marks performed -> ForumTurn),
- *     and a fresh turn resets the `trade_coins_gained` flag.
+ *   - End Action (actFinish) is the inherited completion, available only AFTER
+ *     a sub-action (it throws before one); Forfeit (actForfeit) closes once a
+ *     sub-action is taken (it throws after one) — the two are mutually
+ *     exclusive (rulebook p.7). The "tradeChanged" notification carries the
+ *     `subactionTaken` gate. A fresh turn resets the `trade_coins_gained` flag.
  *
  * Stub approach mirrors test_action_forfeit.php: a minimal Table (in-memory
  * player resources + forum layout + an in-memory follower_deck store), a
@@ -761,30 +764,45 @@ namespace {
     assert_throws(static fn () => (new TradeAction($g))->actBuyGood('wheat', 1), 'a buy with no Coins is still rejected after the unknown-good attempt', $failures, $checks);
 
     // -----------------------------------------------------------------------
-    // 5. End Action = actFinish (performed -> ForumTurn); a fresh turn resets
-    //    the trade_coins_gained flag.
+    // 5. The Forfeit / End-Action gate end-to-end for the Trade action, plus the
+    //    per-turn flag lifecycle.
     // -----------------------------------------------------------------------
-    echo "\n[5] End Action and the per-turn flag lifecycle\n";
+    echo "\n[5] End Action / Forfeit gate and the per-turn flag lifecycle\n";
 
+    // A fresh Trade action: End Action (actFinish) is NOT available yet, and
+    // Forfeit IS.
     $g = make_game();
     seed_hand(['f-0', 'f-1']);
     Table::$playerResources = [1 => ['coins' => 0]];
     make_trade_turn($g);
     (new ForumTurn($g))->actPerformAction('action-trade', 1);
-    (new TradeAction($g))->actGainCoins(1);
-    $next = (new TradeAction($g))->actFinish(1);
+    assert_true(!$g->hasActionSubActionTaken(), 'a fresh Trade action starts with no sub-action taken', $failures, $checks);
+    assert_throws(static fn () => (new TradeAction($g))->actFinish(1), 'End Action (actFinish) is rejected before any sub-action', $failures, $checks);
 
+    // Taking a sub-action (Gain Coins) flips the gate: Forfeit now closes and
+    // End Action opens, and the tradeChanged notification carries the new flag.
+    (new TradeAction($g))->actGainCoins(1);
+    assert_true($g->hasActionSubActionTaken(), 'actGainCoins marks a sub-action taken (opens End Action)', $failures, $checks);
+    assert_throws(static fn () => (new TradeAction($g))->actForfeit(1), 'Forfeit (actForfeit) is rejected once a sub-action has been taken', $failures, $checks);
+    $tradeChanged = find_notify($g, 'tradeChanged');
+    assert_true($tradeChanged !== null && $tradeChanged[1]['subactionTaken'] === true,
+        'the tradeChanged notification carries subactionTaken = true after the gain', $failures, $checks);
+
+    // End Action is now available: it completes the Trade action.
+    $next = (new TradeAction($g))->actFinish(1);
     assert_true($next === ForumTurn::class, 'actFinish (End Action) returns ForumTurn', $failures, $checks);
     assert_true($g->getCurrentTurn()['row_action_status'] === Game::TURN_ACTION_PERFORMED, 'actFinish marks the Trade action performed', $failures, $checks);
     assert_true($g->getActiveAction() === null, 'actFinish clears the active action', $failures, $checks);
 
     // A fresh turn (ForumTurn::onEnteringState with no turn in progress) starts
-    // with the trade_coins_gained flag reset.
+    // with the per-turn flags reset.
     $g = make_game();
     (new ForumTurn($g))->onEnteringState(1);
     $turn = $g->getCurrentTurn();
     assert_true(array_key_exists('trade_coins_gained', $turn), 'a fresh turn carries the trade_coins_gained flag', $failures, $checks);
     assert_true($turn['trade_coins_gained'] === 0, 'a fresh turn starts with the gain flag reset (0)', $failures, $checks);
+    assert_true(array_key_exists('action_subaction_taken', $turn), 'a fresh turn carries the action_subaction_taken flag', $failures, $checks);
+    assert_true($turn['action_subaction_taken'] === 0, 'a fresh turn starts with the sub-action flag reset (0)', $failures, $checks);
 
     // -----------------------------------------------------------------------
     // Summary

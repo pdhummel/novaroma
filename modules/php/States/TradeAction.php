@@ -15,9 +15,9 @@ use Bga\Games\NovaRoma\PlayerBoard;
 /**
  * Trade Action (Forum Phase) — rulebook p.8.
  *
- * The player may take these sub-actions in any order, then complete the action
- * (the always-available forfeit and the finish are inherited from
- * ActionStateBase):
+ * The player may take these sub-actions in any order, then complete the action.
+ * The two completions (inherited from ActionStateBase) are mutually exclusive —
+ * you may forfeit an action OR take sub-actions, not both (rulebook p.7):
  *   1. Gain Coins (actGainCoins): a number of Coins equal to the action's
  *      power. Once per Trade action (the "trade_coins_gained" flag in the
  *      current turn keeps it single-use across a mid-action page refresh).
@@ -28,8 +28,15 @@ use Bga\Games\NovaRoma\PlayerBoard;
  *      required) — and the hand's indexes are repacked.
  *   3. Buy a Good (actBuyGood): spend 1 Coin to gain 1 Good of choice
  *      (goods track cap 5, excess wasted), repeatable while a Coin is held.
- *   4. End Action (the inherited actFinish): mark the action performed and
- *      return to the turn.
+ *   4. Forfeit (the inherited actForfeit): gain 1 Coin, no powers, complete the
+ *      action — available only BEFORE the first sub-action above; once any of
+ *      1-3 is taken it closes.
+ *   5. End Action (the inherited actFinish): mark the action performed and
+ *      return to the turn — available only AFTER at least one of 1-3.
+ *
+ * Each sub-action (1-3) records progress (Game::markActionSubActionPerformed),
+ * which flips the gate from Forfeit to End Action (carried to the front end by
+ * the "tradeChanged" notification's `subactionTaken` field).
  *
  * Front end: each sub-action is an in-state action (no state transition), so
  * BGA does not re-run onEnteringState; every sub-action therefore emits:
@@ -37,7 +44,8 @@ use Bga\Games\NovaRoma\PlayerBoard;
  *     changed — the board is drawn once in setup() (mirrors actForfeit);
  *   - "tradeChanged" (the fresh button gates, see getArgs) so the status-bar
  *     buttons re-render (a used "Gain N Coins" vanishes, "Discard 2" /
- *     "Purchase" re-check their gates);
+ *     "Purchase" re-check their gates, and the Forfeit / End-Action switch
+ *     flips the moment the first sub-action is taken);
  *   - for a discard, "tradeFollowersDiscarded" — to ALL players the public
  *     part only (the discarding player's id + new hand count, plus the log player name; the faces are
  *     private and the pile is not visualized, so no card identity is
@@ -122,6 +130,10 @@ class TradeAction extends ActionStateBase
         $turn['trade_coins_gained'] = 1;
         $this->game->setCurrentTurn($turn);
 
+        // A (non-forfeit) sub-action has been taken: this flips the action's
+        // Forfeit / End-Action gate (Forfeit closes, End Action opens).
+        $this->game->markActionSubActionPerformed();
+
         $this->notifyResourcesChanged($activePlayerId);
         $this->notifyTradeChanged($activePlayerId);
     }
@@ -201,6 +213,10 @@ class TradeAction extends ActionStateBase
             ]
         );
 
+        // A (non-forfeit) sub-action has been taken: this flips the action's
+        // Forfeit / End-Action gate (Forfeit closes, End Action opens).
+        $this->game->markActionSubActionPerformed();
+
         $this->notifyResourcesChanged($activePlayerId);
         $this->notifyTradeChanged($activePlayerId);
     }
@@ -231,6 +247,10 @@ class TradeAction extends ActionStateBase
 
         $this->game->addCoins($activePlayerId, -1);
         $this->game->addGood($activePlayerId, $good, 1);
+
+        // A (non-forfeit) sub-action has been taken: this flips the action's
+        // Forfeit / End-Action gate (Forfeit closes, End Action opens).
+        $this->game->markActionSubActionPerformed();
 
         $this->notifyResourcesChanged($activePlayerId);
         $this->notifyTradeChanged($activePlayerId);
@@ -287,6 +307,7 @@ class TradeAction extends ActionStateBase
                 'gained'    => !empty($turn['trade_coins_gained']),
                 'coins'     => $this->game->getCoins($playerId),
                 'handCount' => $this->game->countHandCards($playerId),
+                'subactionTaken' => $this->game->hasActionSubActionTaken(),
             ]
         );
     }

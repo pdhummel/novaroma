@@ -1194,6 +1194,13 @@ class Game extends \Bga\GameFramework\Table
      * to know which of the two to mark. Set by ForumTurn::actPerformAction before
      * entering the sub-state, cleared on the sub-state's completion.
      *
+     * Beginning a (non-null) action also resets the "a non-forfeit sub-action has
+     * been taken" flag (see markActionSubActionPerformed / hasActionSubActionTaken):
+     * each action starts fresh, so its Forfeit / End-Action gating re-opens.
+     * Clearing the active action (null, on completion) leaves the flag as-is — it
+     * is only read while a sub-state is active, and the next actPerformAction
+     * resets it.
+     *
      * @param string|null $actionId the action id, e.g. "action-trade", or null
      * @return void
      */
@@ -1201,6 +1208,9 @@ class Game extends \Bga\GameFramework\Table
     {
         $turn = $this->getCurrentTurn();
         $turn['active_action_id_str'] = $actionId;
+        if ($actionId !== null) {
+            $turn['action_subaction_taken'] = 0;
+        }
         $this->setCurrentTurn($turn);
     }
 
@@ -1215,6 +1225,37 @@ class Game extends \Bga\GameFramework\Table
     {
         $action = $this->getCurrentTurn()['active_action_id_str'] ?? null;
         return $action === null ? null : (string) $action;
+    }
+
+    /**
+     * Whether a non-forfeit sub-action has been taken in the active action (the
+     * "progress" flag that drives the Forfeit / End-Action gating in the action
+     * sub-states — see ActionStateBase). Set by markActionSubActionPerformed,
+     * reset to 0 whenever an action begins (via setActiveAction). Read only while
+     * a sub-state is active.
+     *
+     * @return bool true once a non-forfeit sub-action has been taken
+     */
+    public function hasActionSubActionTaken(): bool
+    {
+        return !empty($this->getCurrentTurn()['action_subaction_taken']);
+    }
+
+    /**
+     * Record that a non-forfeit sub-action has been taken in the active action
+     * (e.g. a Trade "Gain Coins" / "Discard 2 Followers" / "Purchase a Resource").
+     * This closes the action's Forfeit (a player may forfeit OR take sub-actions,
+     * not both — rulebook p.7) and opens its End Action (actFinish becomes
+     * available only once a sub-action has been taken). Idempotent; the flag lives
+     * in the current turn so it survives a mid-action page refresh.
+     *
+     * @return void
+     */
+    public function markActionSubActionPerformed(): void
+    {
+        $turn = $this->getCurrentTurn();
+        $turn['action_subaction_taken'] = 1;
+        $this->setCurrentTurn($turn);
     }
 
     /**

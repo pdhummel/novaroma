@@ -6,11 +6,15 @@
  *   - ForumTurn::actPerformAction marks the action the ACTIVE one (in the turn)
  *     and transitions to the action sub-state — WITHOUT resolving it (the
  *     sub-state resolves it).
- *   - ActionStateBase::actForfeit (always available in every action sub-state)
- *     gains 1 Coin, marks the action forfeited, clears the active action, and
- *     returns ForumTurn.
- *   - ActionStateBase::actFinish marks the action performed, clears the active
- *     action, and returns ForumTurn.
+ *   - ActionStateBase::actForfeit (available only while NO non-forfeit
+ *     sub-action has been taken) gains 1 Coin, marks the action forfeited,
+ *     clears the active action, and returns ForumTurn; once a sub-action has
+ *     been taken it is no longer available (throws).
+ *   - ActionStateBase::actFinish (End Action, available only AFTER at least one
+ *     non-forfeit sub-action) marks the action performed, clears the active
+ *     action, and returns ForumTurn; before any sub-action it is not available
+ *     (throws). The two completions are mutually exclusive (rulebook p.7), and
+ *     the "a sub-action has been taken" flag is reset when an action begins.
  *   - ForumTurn::actEndTurn returns NextPlayer only when both actions are
  *     resolved (and throws otherwise).
  *   - NextPlayer routes to CleanupPhase on the last player's last turn, else to
@@ -480,13 +484,14 @@ namespace {
 
     // actPerformAction rejects an unknown action and an already-resolved one.
     assert_throws(static fn () => $turn->actPerformAction('action-recruit', 1), 'actPerformAction rejects an action not unlocked this turn', $failures, $checks);
-    // Resolve the col action (finish it) so the row is the only pending one; then
-    // re-performing the col action is rejected.
+    // Resolve the col action (forfeit it — a fresh action has no End Action, only
+    // the forfeit) so the row is the only pending one; then re-performing the col
+    // action is rejected.
     $g2 = make_game();
     make_turn($g2, 'action-trade', 'action-sail');
     $t2 = new ForumTurn($g2);
     $t2->actPerformAction('action-trade', 1);
-    (new TradeAction($g2))->actFinish(1);
+    (new TradeAction($g2))->actForfeit(1);
     assert_throws(static fn () => $t2->actPerformAction('action-trade', 1), 'actPerformAction rejects an already-resolved action', $failures, $checks);
 
     // -----------------------------------------------------------------------
@@ -537,8 +542,49 @@ namespace {
     assert_true($next === ForumTurn::class, 'actForfeit returns ForumTurn (different sub-state)', $failures, $checks);
 
     // -----------------------------------------------------------------------
-    // 3. actFinish marks the action performed, clears the active action, returns
-    //    ForumTurn (no coin gained — that is the forfeit's job).
+    // 2b. The Forfeit / End-Action gate: a non-forfeit sub-action closes Forfeit
+    //     and opens End Action (mutually exclusive — rulebook p.7). The flag is
+    //     reset when an action begins (actPerformAction), so each action of the
+    //     turn starts fresh.
+    // -----------------------------------------------------------------------
+    echo "\n[2b] Forfeit and End Action are mutually exclusive\n";
+
+    // A fresh action: the flag is false, so Forfeit is available and End Action
+    // is not.
+    $g = make_game();
+    make_turn($g, 'action-trade', 'action-sail');
+    Table::$playerResources = [1 => ['coins' => 5]];
+    (new ForumTurn($g))->actPerformAction('action-trade', 1);
+    assert_true(!$g->hasActionSubActionTaken(), 'a fresh action starts with no sub-action taken', $failures, $checks);
+    assert_throws(static fn () => (new TradeAction($g))->actFinish(1), 'End Action is rejected before any non-forfeit sub-action', $failures, $checks);
+
+    // markActionSubActionPerformed sets the flag; resolving this action (End
+    // Action is now open) and beginning the NEXT one resets the flag, so the
+    // second action of the turn starts fresh.
+    $g->markActionSubActionPerformed();
+    assert_true($g->hasActionSubActionTaken(), 'markActionSubActionPerformed sets the flag', $failures, $checks);
+    (new TradeAction($g))->actFinish(1); // End Action is open (a sub-action was taken)
+    (new ForumTurn($g))->actPerformAction('action-sail', 1);
+    assert_true(!$g->hasActionSubActionTaken(), 'actPerformAction resets the flag for the next action', $failures, $checks);
+
+    // Once a non-forfeit sub-action has been taken, Forfeit closes: it throws and
+    // changes nothing (no coin, the action stays pending, the active action
+    // remains in place).
+    $g = make_game();
+    make_turn($g, 'action-trade', 'action-sail');
+    Table::$playerResources = [1 => ['coins' => 5]];
+    (new ForumTurn($g))->actPerformAction('action-trade', 1);
+    $g->markActionSubActionPerformed();
+    assert_throws(static fn () => (new TradeAction($g))->actForfeit(1), 'Forfeit is rejected once a sub-action has been taken', $failures, $checks);
+    assert_true(Table::$playerResources[1]['coins'] === 5, 'a rejected forfeit gains no coin (5 stays 5)', $failures, $checks);
+    assert_true($g->getCurrentTurn()['col_action_status'] === Game::TURN_ACTION_PENDING, 'a rejected forfeit does not resolve the action (still pending)', $failures, $checks);
+    assert_true($g->getActiveAction() === 'action-trade', 'a rejected forfeit leaves the active action in place', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 3. actFinish (End Action) marks the action performed, clears the active
+    //    action, returns ForumTurn (no coin gained — that is the forfeit's job).
+    //    End Action is available only AFTER a non-forfeit sub-action (the gate is
+    //    tested in [2b]); here a sub-action is marked first.
     // -----------------------------------------------------------------------
     echo "\n[3] actFinish marks performed, clears active, returns ForumTurn\n";
 
@@ -546,6 +592,7 @@ namespace {
     make_turn($g, 'action-trade', 'action-sail');
     Table::$playerResources = [1 => ['coins' => 0]];
     (new ForumTurn($g))->actPerformAction('action-trade', 1);
+    $g->markActionSubActionPerformed(); // a sub-action was taken -> End Action is open
     $next = (new TradeAction($g))->actFinish(1);
 
     assert_true($next === ForumTurn::class, 'actFinish returns ForumTurn', $failures, $checks);
@@ -572,8 +619,9 @@ namespace {
     $turn->actPerformAction('action-trade', 1);
     (new TradeAction($g))->actForfeit(1);
     assert_throws(static fn () => $turn->actEndTurn(1), 'actEndTurn is rejected while one action is still pending', $failures, $checks);
-    // Finish the row action.
+    // Finish the row action (End Action is open only after a sub-action).
     $turn->actPerformAction('action-sail', 1);
+    $g->markActionSubActionPerformed();
     (new TradeAction($g))->actFinish(1);
     $next = $turn->actEndTurn(1);
     assert_true($next === NextPlayer::class, 'actEndTurn returns NextPlayer once both actions are resolved', $failures, $checks);

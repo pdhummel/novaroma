@@ -32,9 +32,12 @@ use Bga\Games\NovaRoma\Game;
  * handled inline in this state.
  *
  * This is the orchestration skeleton: the eight action sub-states present the
- * action's sub-choices — one of which is always available, the forfeit (gain 1
- * Coin, complete the action) — plus a finish; the real action logic (and the
- * power calculation) is a later step.
+ * action's sub-choices, with two mutually-exclusive completions (rulebook p.7 —
+ * forfeit OR take sub-actions, not both): the forfeit (gain 1 Coin, complete the
+ * action) is available while no non-forfeit sub-action has been taken, and the
+ * finish / End Action only once one has. In the skeleton (no other sub-choices)
+ * only the forfeit is ever available; the real action logic (and the power
+ * calculation) is a later step.
  */
 class ForumTurn extends GameState
 {
@@ -178,9 +181,11 @@ class ForumTurn extends GameState
     /**
      * Perform one of the two actions the Patrician unlocked: mark it the active
      * action (not yet resolved — the sub-state resolves it) and transition to the
-     * action's sub-state. The sub-state then offers the always-available forfeit
-     * (gain 1 Coin, complete the action) alongside a finish; either returns here
-     * with the action resolved. (The power calculation is a later step; the
+     * action's sub-state. The sub-state then offers two mutually-exclusive
+     * completions (rulebook p.7 — forfeit OR take sub-actions, not both): the
+     * forfeit (gain 1 Coin, complete the action) while no non-forfeit sub-action
+     * has been taken, and the finish / End Action once one has; either returns
+     * here with the action resolved. (The power calculation is a later step; the
      * skeleton ignores it.)
      *
      * @param string $actionId       the action id, e.g. "action-trade"
@@ -329,6 +334,12 @@ class ForumTurn extends GameState
             'row_action_id_str'   => null,
             'row_action_status'   => null,
             'active_action_id_str' => null,
+            // Whether a non-forfeit sub-action has been taken in the active action
+            // (0/1). Drives the Forfeit / End-Action gating in the action
+            // sub-states (ActionStateBase): Forfeit is available only before the
+            // first sub-action; End Action only after. Reset to 0 whenever an
+            // action begins (Game::setActiveAction) and per turn here.
+            'action_subaction_taken' => 0,
             'achievement_claimed' => 0,
             // Whether the Trade action's power coins have been gained this turn
             // (0/1). The two actions a Patrician unlocks are always different,

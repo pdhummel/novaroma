@@ -28,12 +28,17 @@ use Bga\Games\NovaRoma\States\ForumTurn;
  *
  * Each Forum action (rulebook pp.8-13) is its own ACTIVE_PLAYER state entered
  * from ForumTurn::actPerformAction, which marks the action the active one (in the
- * turn) and transitions here. Unlike the old stub (which returned to the turn on
- * entry), a sub-state now STAYS active and presents the action's sub-choices —
- * one of which is ALWAYS available: the forfeit (actForfeit, gain 1 Coin, no
- * Followers/powers, complete the action; rulebook p.7). The skeleton actions have
- * no other sub-choices yet, so the only controls are the always-available forfeit
- * and a finish (actFinish) that completes the action.
+ * turn) and transitions here. A sub-state now STAYS active and presents the
+ * action's sub-choices. The two completions are mutually exclusive (rulebook
+ * p.7: you may forfeit an action OR take sub-actions, not both):
+ *   - the forfeit (actForfeit, gain 1 Coin, no Followers/powers, complete the
+ *     action) is available only while NO non-forfeit sub-action has been taken;
+ *   - the finish / End Action (actFinish, complete the action) is available only
+ *     AFTER at least one non-forfeit sub-action has been taken.
+ * A non-forfeit sub-action (in the concrete subclass) records progress in the
+ * turn (Game::markActionSubActionPerformed), which flips the gate from Forfeit to
+ * End Action. The skeleton actions have no other sub-choices yet, so for them
+ * only the forfeit is ever available (End Action is never reached).
  *
  * Completing the action (finish or forfeit) clears the active action and returns
  * to ForumTurn, which offers the remaining action / End Turn. The real action
@@ -58,9 +63,11 @@ abstract class ActionStateBase extends GameState
 
     /**
      * The action sub-state does not auto-transition on entry: it stays active,
-     * presenting the action's sub-choices (the always-available forfeit plus a
-     * finish, and — for the real actions — their own mandatory/optional steps).
-     * The skeleton resolves no mandatory step here.
+     * presenting the action's sub-choices (the forfeit, available while no
+     * non-forfeit sub-action has been taken, plus a finish / End Action, available
+     * once one has — the two mutually exclusive, rulebook p.7 — and, for the real
+     * actions, their own mandatory/optional steps). The skeleton resolves no
+     * mandatory step here.
      *
      * @param int $activePlayerId the acting player (the current player)
      * @return void
@@ -93,17 +100,25 @@ abstract class ActionStateBase extends GameState
             'actionId'  => $activeAction,
             'playerId'  => $playerId,
             'power'     => $this->game->actionPowerOrNull($playerId, $activeAction),
+            // Whether a non-forfeit sub-action has been taken yet (drives the
+            // Forfeit / End-Action gating on the front end: Forfeit is shown only
+            // while this is false, End Action only while it is true).
+            'subactionTaken' => $this->game->hasActionSubActionTaken(),
         ];
     }
 
     /**
      * Finish the action: mark it performed and return to the turn, which offers
-     * the remaining action / End Turn. Available in every action sub-state
-     * alongside the always-available forfeit. The active action is cleared.
+     * the remaining action / End Turn. Available in every action sub-state, but
+     * only AFTER a non-forfeit sub-action has been taken — you may forfeit an
+     * action OR take sub-actions, not both (rulebook p.7); a fresh action has no
+     * End Action (only the forfeit, available until the first sub-action). The
+     * active action is cleared.
      *
      * @param int $activePlayerId the acting player
      * @return class-string<GameState> the next state (ForumTurn)
-     * @throws UserException if no action is active (nothing to finish)
+     * @throws UserException if no action is active (nothing to finish) or if no
+     *   non-forfeit sub-action has been taken yet (End Action is not available)
      */
     #[PossibleAction]
     public function actFinish(int $activePlayerId)
@@ -112,6 +127,11 @@ abstract class ActionStateBase extends GameState
         if ($actionId === null) {
             throw new UserException('No action is in progress to finish');
         }
+        // End Action is available only once a non-forfeit sub-action has been
+        // taken (forfeit OR sub-actions, not both — rulebook p.7).
+        if (!$this->game->hasActionSubActionTaken()) {
+            throw new UserException('Take a sub-action before ending the action');
+        }
         $this->game->markActionPerformed($actionId);
         $this->game->setActiveAction(null);
         return ForumTurn::class;
@@ -119,13 +139,18 @@ abstract class ActionStateBase extends GameState
 
     /**
      * Forfeit the action: gain 1 Coin (no Followers/powers), complete the action,
-     * and return to the turn (rulebook p.7). This is the sub-action that is
-     * ALWAYS available in every action sub-state. The active action is cleared and
-     * the turn is offered the remaining action / End Turn.
+     * and return to the turn (rulebook p.7). This is the sub-action available at
+     * the start of every action sub-state — but ONLY while no non-forfeit
+     * sub-action has been taken: you may forfeit an action OR take sub-actions,
+     * not both (rulebook p.7), so once a sub-action has been taken the forfeit
+     * closes (End Action, actFinish, becomes the only completion). The active
+     * action is cleared and the turn is offered the remaining action / End Turn.
      *
      * @param int $activePlayerId the acting player
      * @return class-string<GameState> the next state (ForumTurn)
-     * @throws UserException if no action is active (nothing to forfeit)
+     * @throws UserException if no action is active (nothing to forfeit), or if a
+     *   non-forfeit sub-action has already been taken (the forfeit is no longer
+     *   available)
      */
     #[PossibleAction]
     public function actForfeit(int $activePlayerId)
@@ -133,6 +158,11 @@ abstract class ActionStateBase extends GameState
         $actionId = $this->game->getActiveAction();
         if ($actionId === null) {
             throw new UserException('No action is in progress to forfeit');
+        }
+        // Forfeit is available only before any non-forfeit sub-action: you may
+        // forfeit an action OR take sub-actions, not both (rulebook p.7).
+        if ($this->game->hasActionSubActionTaken()) {
+            throw new UserException('You cannot forfeit an action once a sub-action has been taken');
         }
         $this->game->forfeitAction($activePlayerId, $actionId);
         $this->game->setActiveAction(null);
@@ -152,9 +182,11 @@ abstract class ActionStateBase extends GameState
 
     /**
      * Zombie mode (required for every ACTIVE_PLAYER state). The acting player has
-     * quit, but the game must still advance. Forfeit the active action (the
-     * simplest legal completion — +1 Coin, no powers) if one is in progress, then
-     * return to the turn, whose zombie finishes the remaining turn.
+     * quit, but the game must still advance. Complete the active action (if one is
+     * in progress) in the simplest legal way — forfeit it (+1 Coin, no powers)
+     * when no non-forfeit sub-action has been taken, or mark it performed (no
+     * extra Coin) when a sub-action already was, since Forfeit is then no longer
+     * legal — then return to the turn, whose zombie finishes the remaining turn.
      *
      * @param int $playerId the (quit) player
      * @return class-string<GameState> the next state (ForumTurn)
@@ -163,7 +195,16 @@ abstract class ActionStateBase extends GameState
     {
         $actionId = $this->game->getActiveAction();
         if ($actionId !== null) {
-            $this->game->forfeitAction($playerId, $actionId);
+            // A (quit) player must still complete the active action. If a
+            // non-forfeit sub-action was already taken, Forfeit is no longer
+            // legal (you cannot forfeit after acting) — complete the action as
+            // performed instead (no extra Coin). Otherwise forfeit it (+1 Coin,
+            // the simplest legal completion).
+            if ($this->game->hasActionSubActionTaken()) {
+                $this->game->markActionPerformed($actionId);
+            } else {
+                $this->game->forfeitAction($playerId, $actionId);
+            }
             $this->game->setActiveAction(null);
         }
         return ForumTurn::class;
