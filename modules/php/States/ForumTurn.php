@@ -330,6 +330,11 @@ class ForumTurn extends GameState
             'row_action_status'   => null,
             'active_action_id_str' => null,
             'achievement_claimed' => 0,
+            // Whether the Trade action's power coins have been gained this turn
+            // (0/1). The two actions a Patrician unlocks are always different,
+            // so Trade can run at most once per turn and the flag is per-turn;
+            // TradeAction reads/writes it (actGainCoins, "gained" gate).
+            'trade_coins_gained'  => 0,
         ];
     }
 

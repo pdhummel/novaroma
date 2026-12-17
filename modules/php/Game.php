@@ -1273,12 +1273,14 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
-     * Add coins to a player's pile (coins are not capped, unlike goods /
-     * influence).
+     * Add (positive) or remove (negative) coins from a player's pile (coins are
+     * not capped, unlike goods / influence). This is the coin mutator for the
+     * action sub-states: e.g. Trade gains the power coins (positive) and buys
+     * goods (negative, 1 per good).
      *
      * @return void
      */
-    private function addCoins(int $playerId, int $amount): void
+    public function addCoins(int $playerId, int $amount): void
     {
         static::DbQuery(
             "UPDATE `player` SET `player_coins` = `player_coins` + " . (int) $amount .
@@ -2002,6 +2004,101 @@ class Game extends \Bga\GameFramework\Table
         }
 
         return $state;
+    }
+
+    /**
+     * The DOM ids (follower_id_str) of the cards currently in one player's hand
+     * (location = 'hand', owner_player_id = the player), in hand-index order
+     * (location_arg). Used by the Trade action to validate that a 2-card
+     * discard comes from the player's hand.
+     *
+     * @param int $playerId
+     * @return string[]
+     */
+    public function followerHandCardIds(int $playerId): array
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT follower_id_str FROM follower_deck " .
+            "WHERE location = 'hand' AND owner_player_id = " . (int) $playerId .
+            " ORDER BY location_arg"
+        );
+        return array_map(
+            static fn (array $row): string => (string) ($row['follower_id_str'] ?? ''),
+            is_array($rows) ? $rows : []
+        );
+    }
+
+    /**
+     * The number of cards in one player's hand (location = 'hand'). Shown as
+     * the hand-size gate for the Trade action's "Discard 2 Followers" control
+     * (and the "Hand (N)" badge count).
+     *
+     * @param int $playerId
+     * @return int
+     */
+    public function countHandCards(int $playerId): int
+    {
+        return count($this->followerHandCardIds($playerId));
+    }
+
+    /**
+     * Move the player's named hand cards to the SHARED Follower discard pile
+     * (location = 'discard', owner 0, location_arg 0) and repack the remaining
+     * hand's location_arg indexes to 0..n-1 (hand-index order preserved). The
+     * discard pile is shared by all players and is persisted (it feeds the
+     * Recruit action's reshuffle when the deck empties) but deliberately NOT
+     * rendered — no visualization is required, and the discarded cards'
+     * identities are therefore never broadcast in notifications.
+     *
+     * The caller validates ownership/location separately (see
+     * TradeAction::actDiscardFollowers, which pairs this with
+     * followerHandCardIds).
+     *
+     * @param int    $playerId
+     * @param string[] $followerIdStrs the hand card ids to discard
+     * @return void
+     */
+    public function discardFollowerCards(int $playerId, array $followerIdStrs): void
+    {
+        $ids = array_values(array_unique(array_map(
+            static fn ($id): string => (string) $id,
+            $followerIdStrs
+        )));
+        if ($ids === []) {
+            return;
+        }
+        $list = implode(',', array_map(
+            static fn (string $id): string => "'" . addslashes($id) . "'",
+            $ids
+        ));
+
+        // Move the cards to the shared discard pile (no owner, no index).
+        static::DbQuery(
+            "UPDATE follower_deck SET location = 'discard', owner_player_id = 0, location_arg = 0 " .
+            "WHERE location = 'hand' AND owner_player_id = " . (int) $playerId .
+            " AND follower_id_str IN ($list)"
+        );
+
+        // Repack the remaining hand's indexes to 0..n-1 (order preserved).
+        $rows = $this->getCollectionFromDb(
+            "SELECT follower_id_str, location_arg FROM follower_deck " .
+            "WHERE location = 'hand' AND owner_player_id = " . (int) $playerId .
+            " ORDER BY location_arg"
+        );
+        foreach (is_array($rows) ? $rows : [] as $index => $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            // A card whose current index already matches its new one is left
+            // alone (skipping the UPDATE keeps the query log minimal).
+            if ((int) $row['location_arg'] === $index) {
+                continue;
+            }
+            static::DbQuery(
+                "UPDATE follower_deck SET location_arg = " . $index .
+                " WHERE follower_id_str = '" . addslashes((string) $row['follower_id_str']) . "'"
+            );
+        }
     }
 
     /*

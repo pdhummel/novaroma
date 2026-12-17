@@ -815,10 +815,402 @@ class ActionStateBase {
     }
 }
 
-/** Trade action (skeleton stub). */
+/**
+ * Trade action (rulebook p.8).
+ *
+ * The active player may, in any order, take these sub-actions (each an in-state
+ * action — no state transition — so the status-bar buttons are re-rendered by the
+ * "tradeChanged" notification, NOT by onEnteringState):
+ *   - Gain N Coins (actGainCoins): the action's power, once per Trade action
+ *     (hidden by the `gained` gate once used).
+ *   - Discard 2 Followers (actDiscardFollowers): 2 hand cards → the SHARED
+ *     discard pile for +1 Coin, repeatable while the hand holds ≥ 2 (the
+ *     `handCount` gate). The discard pile is not visualized.
+ *   - Purchase a Resource (actBuyGood): 1 Coin → 1 Good of choice, repeatable
+ *     while a Coin is held (the `coins` gate).
+ * Plus the two always-available completions from the base:
+ *   - Forfeit (actForfeit): +1 Coin, no powers, complete the action.
+ *   - End Action (actFinish): complete the action, return to the turn.
+ *
+ * The two choices that need the player's input open a full-screen overlay (a
+ * body element, like the hand-reveal popup): the discard popup (pick 2 of the
+ * hand, which is face-up to its owner) and the purchase popup (pick 1 of the 5
+ * goods). Both reuse the hand-reveal popup's styling.
+ *
+ * Front-end args (TradeAction::getArgs / the "tradeChanged" notification): the
+ * shared action args (actionId / playerId / power) plus the three button gates
+ * `gained` / `coins` / `handCount`.
+ */
 class TradeAction extends ActionStateBase {
+    /**
+     * The Trade sub-state's button gates (TradeAction::getArgs / the
+     * "tradeChanged" notification): `power` (the "Gain N Coins" amount),
+     * `gained` (hide "Gain N Coins" once used), `coins` (gate "Purchase a
+     * Resource", ≥ 1), `handCount` (gate "Discard 2 Followers", ≥ 2). Kept on
+     * the instance so the status-bar buttons re-render (via "tradeChanged")
+     * without a state transition.
+     *
+     * @type {{power: number|null, gained: boolean, coins: number, handCount: number}}
+     */
+    _gates = { power: null, gained: false, coins: 0, handCount: 0 };
+
+    /**
+     * The open Trade overlay (the discard or the purchase popup) and its Escape
+     * handler (null when no popup is open). One popup at a time.
+     *
+     * @type {HTMLElement | null}
+     */
+    _popup = null;
+    /** @type {((e: KeyboardEvent) => void) | null} */
+    _popupKeydown = null;
+
     actionLabel() {
         return 'Trade';
+    }
+
+    /**
+     * Store the button gates (from the shared action args) before the base sets
+     * the title and calls renderActionButtons (which reads them).
+     *
+     * @param {ActionSubStateArgs & {gained: boolean, coins: number, handCount: number}} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    onEnteringState(args, isCurrentPlayerActive) {
+        this._gates = this._gatesFromArgs(args);
+        super.onEnteringState(args, isCurrentPlayerActive);
+    }
+
+    /**
+     * Close any open Trade overlay when the sub-state is left (Forfeit / End
+     * Action / a zombie advance). BGA clears the status-bar buttons on a state
+     * transition but NOT the body overlay, so it is removed here.
+     *
+     * @param {ActionSubStateArgs} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    onLeavingState(args, isCurrentPlayerActive) {
+        this.closePopup();
+    }
+
+    /**
+     * Render the Trade sub-state's controls in the top status bar, gated by the
+     * button gates (see _gates). Shown only to the active player. Order: the
+     * optional sub-actions first (Gain / Discard / Purchase), then the two
+     * always-available completions (Forfeit / End Action).
+     *
+     * @param {boolean} isCurrentPlayerActive
+     */
+    renderActionButtons(isCurrentPlayerActive) {
+        if (!isCurrentPlayerActive) {
+            return;
+        }
+        this.bga.statusBar.removeActionButtons();
+
+        // 1. Gain the action's power in Coins (once per Trade action). Hidden
+        //    once `gained`. The power is a number, so (like the action title in
+        //    ActionStateBase) it is interpolated into a plain string rather than
+        //    a _() template.
+        if (!this._gates.gained) {
+            const power = this._gates.power;
+            const gainLabel = power == null
+                ? _('Gain Coins')
+                : `Gain ${power} ${power === 1 ? 'Coin' : 'Coins'}`;
+            this.bga.statusBar.addActionButton(gainLabel, () => this.onGainCoins());
+        }
+
+        // 2. Discard 2 Followers for a Coin (repeatable while the hand holds ≥ 2).
+        if (this._gates.handCount >= 2) {
+            this.bga.statusBar.addActionButton(_('Discard 2 Followers'), () => this.onDiscardFollowers());
+        }
+
+        // 3. Purchase a Resource (1 Coin → 1 Good of choice, repeatable).
+        if (this._gates.coins >= 1) {
+            this.bga.statusBar.addActionButton(_('Purchase a Resource'), () => this.onBuyGood());
+        }
+
+        // 4. Forfeit (always available): +1 Coin, no powers, complete the action.
+        this.bga.statusBar.addActionButton(_('Forfeit'), () => this.onForfeit());
+
+        // 5. End Action (always available): complete the action, return to turn.
+        this.bga.statusBar.addActionButton(_('End Action'), () => this.onEndAction());
+    }
+
+    // ---- Sub-action handlers (status-bar buttons) -------------------------
+
+    /**
+     * Gain the action's power in Coins (actGainCoins, once per Trade action).
+     */
+    onGainCoins() {
+        this.bga.actions.performAction('actGainCoins', {}).then(() => {});
+    }
+
+    /**
+     * Open the discard-selection overlay (actDiscardFollowers): the player picks
+     * 2 of their hand (face-up to them) and confirms to discard them for a Coin.
+     */
+    onDiscardFollowers() {
+        this.openDiscardSelectionPopup();
+    }
+
+    /**
+     * Open the purchase overlay (actBuyGood): the player picks one of the 5
+     * goods to buy for a Coin.
+     */
+    onBuyGood() {
+        this.openBuyGoodPopup();
+    }
+
+    /**
+     * End the Trade action (actFinish, the inherited completion): mark it
+     * performed and return to the turn.
+     */
+    onEndAction() {
+        this.bga.actions.performAction('actFinish', {}).then(() => {});
+    }
+
+    // ---- Overlays (discard selection + purchase) --------------------------
+
+    /**
+     * Build the full-screen Trade overlay scaffolding (reusing the hand-reveal
+     * popup's styling): a backdrop (click to close), a panel with a title and a
+     * close button. The caller appends its content (and, for the discard popup,
+     * a confirm footer) to the returned panel. Wires the close-on-backdrop /
+     * close-on-Escape behaviour and tracks the overlay on the instance so
+     * closePopup() can remove it. Any already-open Trade overlay or hand-reveal
+     * popup is closed first (one overlay at a time, so they never stack).
+     *
+     * @param {string} title the popup's title
+     * @returns {HTMLElement} the panel element (append content to it)
+     */
+    _buildTradePopup(title) {
+        this.closePopup();
+        // Also close the hand-reveal popup if open, so the two body overlays
+        // never stack.
+        this.game.closeFollowerHandPopup();
+
+        const popup = document.createElement('div');
+        popup.className = 'nr-follower-hand-popup';
+
+        // The backdrop (clicking it closes the popup).
+        const backdrop = document.createElement('div');
+        backdrop.className = 'nr-follower-hand-popup-backdrop';
+        backdrop.addEventListener('click', () => this.closePopup());
+        popup.appendChild(backdrop);
+
+        const panel = document.createElement('div');
+        panel.className = 'nr-follower-hand-popup-panel';
+
+        const header = document.createElement('div');
+        header.className = 'nr-follower-hand-popup-header';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'nr-follower-hand-popup-title';
+        titleEl.textContent = title;
+        header.appendChild(titleEl);
+        const close = document.createElement('button');
+        close.className = 'nr-follower-hand-popup-close';
+        close.type = 'button';
+        close.textContent = '×';
+        close.title = _('Close');
+        close.addEventListener('click', () => this.closePopup());
+        header.appendChild(close);
+        panel.appendChild(header);
+
+        popup.appendChild(panel);
+        document.body.appendChild(popup);
+
+        // Escape closes the popup (only while it is open); keep the handler so
+        // closePopup() can remove it.
+        const onKeydown = (e) => {
+            if (e.key === 'Escape') {
+                this.closePopup();
+            }
+        };
+        document.addEventListener('keydown', onKeydown);
+        this._popup = popup;
+        this._popupKeydown = onKeydown;
+
+        return panel;
+    }
+
+    /**
+     * Close the open Trade overlay (the discard / the purchase popup) if any,
+     * removing the overlay and its Escape listener. Idempotent.
+     */
+    closePopup() {
+        if (this._popup) {
+            this._popup.remove();
+            this._popup = null;
+        }
+        if (this._popupKeydown) {
+            document.removeEventListener('keydown', this._popupKeydown);
+            this._popupKeydown = null;
+        }
+    }
+
+    /**
+     * Open the discard-selection overlay (actDiscardFollowers). The player's own
+     * hand (face-up — the backend never blanks the owner's hand) is rendered as
+     * clickable cards; the player toggles exactly 2 (a selected card gains a
+     * highlight ring and a 1./2. order badge, a third click is ignored, the
+     * confirm button stays disabled until 2 are chosen), then confirms to
+     * discard them for a Coin. Closes (cancels) on the backdrop, the close
+     * button, or Escape.
+     */
+    openDiscardSelectionPopup() {
+        const meId = Number((this.game.gamedatas && this.game.gamedatas.me) || 0);
+        // The hand is the player's own (face-up); a hidden card is never in the
+        // owner's hand, but filter defensively (mirrors the hand-reveal popup).
+        const cards = this.game.followerHandCards(meId).filter(
+            (c) => c.id !== Game.FOLLOWER_HIDDEN_ID
+        );
+        if (cards.length < 2) {
+            // The status-bar button is already gated by handCount ≥ 2; be
+            // defensive if a refresh left the gate stale.
+            return;
+        }
+
+        const panel = this._buildTradePopup(_('Discard 2 Followers for a Coin'));
+
+        // The selectable cards (the player's own hand, face-up).
+        const content = document.createElement('div');
+        content.className = 'nr-follower-hand-popup-cards';
+        panel.appendChild(content);
+
+        // The confirm footer (enabled only when exactly 2 cards are selected).
+        const footer = document.createElement('div');
+        footer.className = 'nr-trade-popup-footer';
+        const confirm = document.createElement('button');
+        confirm.className = 'nr-trade-popup-confirm';
+        confirm.type = 'button';
+        confirm.textContent = _('Discard these 2 Followers');
+        footer.appendChild(confirm);
+        panel.appendChild(footer);
+
+        // The selection (a Set, in selection order) and the rendered card
+        // elements, keyed by card id.
+        const selected = new Set();
+        const cardEls = new Map();
+
+        // Re-sync the visual selection (the 1./2. badges + the highlight ring)
+        // and the confirm button's enabled state after every toggle.
+        const refresh = () => {
+            confirm.disabled = selected.size !== 2;
+            cardEls.forEach((el) => {
+                el.querySelector('.nr-trade-select-badge')?.remove();
+                el.classList.remove('nr-trade-selected');
+            });
+            let n = 1;
+            selected.forEach((id) => {
+                const el = cardEls.get(id);
+                if (!el) {
+                    return;
+                }
+                el.classList.add('nr-trade-selected');
+                const badge = document.createElement('span');
+                badge.className = 'nr-trade-select-badge';
+                badge.textContent = String(n++);
+                el.appendChild(badge);
+            });
+        };
+
+        // Confirm: send the 2 chosen cards (selection order) as a JSON string
+        // (the backend's #[JsonParam] decodes it to an array) and close. The
+        // backend validates they are distinct hand cards; on success the
+        // "tradeFollowersDiscarded" / "tradeChanged" / "resourcesChanged"
+        // notifications re-render the hand, the board and the buttons.
+        confirm.addEventListener('click', () => {
+            if (selected.size !== 2) {
+                return;
+            }
+            const chosen = [...selected];
+            this.closePopup();
+            this.bga.actions.performAction('actDiscardFollowers', { cards: JSON.stringify(chosen) });
+        });
+
+        cards.forEach((card) => {
+            const el = this.game.createFollowerCard(card, 'nr-follower-card nr-trade-selectable');
+            el.addEventListener('click', () => {
+                if (selected.has(card.id)) {
+                    selected.delete(card.id);
+                } else if (selected.size < 2) {
+                    selected.add(card.id);
+                }
+                refresh();
+            });
+            cardEls.set(card.id, el);
+            content.appendChild(el);
+        });
+
+        refresh();
+    }
+
+    /**
+     * Open the purchase overlay (actBuyGood): the 5 goods (wheat / wood / stone /
+     * wine / horse) as clickable icon buttons. Clicking one spends a Coin to gain
+     * that Good (1 Coin = 1 Good; the goods track is capped at 5, excess wasted)
+     * and closes the popup — repeatable while a Coin is held (the status-bar
+     * button is gated by the `coins` gate; this re-checks defensively). Closes
+     * (cancels) on the backdrop, the close button, or Escape.
+     */
+    openBuyGoodPopup() {
+        if ((this._gates.coins || 0) < 1) {
+            // The status-bar button is already gated by coins ≥ 1; be defensive
+            // if a refresh left the gate stale.
+            return;
+        }
+
+        const panel = this._buildTradePopup(_('Purchase a Resource (1 Coin)'));
+
+        const grid = document.createElement('div');
+        grid.className = 'nr-trade-buy-grid';
+        panel.appendChild(grid);
+
+        Game.GOODS.forEach((good) => {
+            const el = document.createElement('button');
+            el.className = 'nr-trade-good';
+            el.type = 'button';
+            // Hover text (a plain string: the good name is a variable, so it is
+            // interpolated rather than passed through a _() template).
+            el.title = `Buy ${Game.goodLabel(good)}`;
+
+            const icon = document.createElement('span');
+            icon.className = 'nr-trade-good-icon';
+            icon.dataset.good = good;
+            el.appendChild(icon);
+
+            const label = document.createElement('span');
+            label.className = 'nr-trade-good-label';
+            label.textContent = Game.goodLabel(good);
+            el.appendChild(label);
+
+            // Click: buy this good (1 Coin → 1 Good) and close. On success the
+            // "resourcesChanged" / "tradeChanged" notifications redraw the board
+            // and re-check the gates (the purchase is repeatable while a Coin is
+            // held).
+            el.addEventListener('click', () => {
+                this.closePopup();
+                this.bga.actions.performAction('actBuyGood', { good });
+            });
+
+            grid.appendChild(el);
+        });
+    }
+
+    /**
+     * The Trade sub-state's button gates from an args object (getArgs / the
+     * "tradeChanged" notification). Shared by onEnteringState and
+     * notif_tradeChanged.
+     *
+     * @param {{power: number|null, gained: boolean, coins: number, handCount: number}} args
+     * @returns {{power: number|null, gained: boolean, coins: number, handCount: number}}
+     */
+    _gatesFromArgs(args) {
+        return {
+            power: args.power == null ? null : Number(args.power),
+            gained: !!args.gained,
+            coins: Number(args.coins) || 0,
+            handCount: Number(args.handCount) || 0,
+        };
     }
 }
 
@@ -2326,6 +2718,125 @@ export class Game {
         const existing = document.getElementById(`player-board-${playerId}`);
         if (existing) {
             existing.replaceWith(this.createPlayerBoard(player));
+        }
+    }
+
+    /**
+     * Handle the "tradeChanged" notification: a Trade sub-action (gain / discard
+     * / buy) STAYS in the Trade sub-state (no state transition), so the framework
+     * does NOT re-run onEnteringState; the status-bar buttons must be re-rendered
+     * here with the fresh gates the backend re-sends (power / gained / coins /
+     * handCount) — so a used "Gain N Coins" vanishes and "Discard 2 Followers" /
+     * "Purchase a Resource" re-check their gates. The player board is redrawn
+     * separately by the "resourcesChanged" notification (the same payload the
+     * backend sends alongside this one).
+     *
+     * @param {{playerId: number, power: number|null, gained: boolean, coins: number, handCount: number}} args
+     */
+    async notif_tradeChanged(args) {
+        // The buttons are shown only to the acting player (the one whose Trade
+        // action this is); a spectator re-renders nothing.
+        const isActive = Number(this.gamedatas && this.gamedatas.me) === Number(args.playerId);
+        this.tradeAction._gates = this.tradeAction._gatesFromArgs(args);
+        this.tradeAction.renderActionButtons(isActive);
+    }
+
+    /**
+     * Handle the "tradeFollowersDiscarded" notification: a Trade "Discard 2
+     * Followers" (an in-state action). The PUBLIC part (notify->all) carries the
+     * discarding player's id + new hand count; the PRIVATE part (notify->one to
+     * the discarding player, the same id) additionally carries their fresh
+     * follower_deck state. The discard pile is not visualized, so no card
+     * identity is broadcast in the public part.
+     *
+     *   - Owner (the private part, `followerDeck` present): replace
+     *     gamedatas.followerDeck wholesale (the backend's fresh
+     *     getFollowerDeckState, the owner's own hand face-up) so the "Hand (N)"
+     *     badge + the Follower row reflect the new hand, then rebuild the board.
+     *   - Spectator (the public part, no `followerDeck`): only the new count is
+     *     public, so align the discarding player's HIDDEN hand to it (remove
+     *     surplus hidden cards) and rebuild — the badge shows the right count
+     *     without ever exposing a face.
+     *
+     * The +1 Coin is drawn by the "resourcesChanged" notification (the same
+     * payload); the status-bar buttons by "tradeChanged".
+     *
+     * @param {{playerId: number, handCount: number, followerDeck?: FollowerDeckCard[]}} args
+     */
+    async notif_tradeFollowersDiscarded(args) {
+        const playerId = Number(args.playerId);
+        if (Array.isArray(args.followerDeck)) {
+            // The owner's own view: replace the local follower_deck wholesale
+            // (their own hand is face-up to them).
+            this.gamedatas.followerDeck = args.followerDeck;
+        } else {
+            // A spectator: align the discarding player's hidden hand to the new
+            // public count (the faces stay hidden).
+            this._trimHiddenHandCount(playerId, Number(args.handCount));
+        }
+        this._rebuildPlayerBoard(playerId);
+    }
+
+    /**
+     * Rebuild one player's board element in place (after their follower_deck or
+     * resources changed), preserving their region (self vs others). Mirrors
+     * notif_resourcesChanged's in-place rebuild; used by
+     * notif_tradeFollowersDiscarded to redraw the hand badge + Follower row.
+     *
+     * @param {number} playerId
+     */
+    _rebuildPlayerBoard(playerId) {
+        const players = this.gamedatas && this.gamedatas.players;
+        const player = players && Object.values(players).find(
+            (p) => Number(p.id) === playerId
+        );
+        if (!player) {
+            return;
+        }
+        const existing = document.getElementById(`player-board-${playerId}`);
+        if (existing) {
+            existing.replaceWith(this.createPlayerBoard(player));
+        }
+    }
+
+    /**
+     * Align one player's HIDDEN hand (a spectator's view of another player's
+     * hand) to a target count by removing surplus hidden hand cards. The discard
+     * pile is not visualized, so a spectator only ever sees the hand COUNT (via
+     * the "Hand (N)" badge), never a face — so trimming the blanked
+     * (FOLLOWER_HIDDEN_ID) entries keeps the count correct without exposing
+     * anything. A no-op for the owner (their own hand is face-up, never hidden).
+     *
+     * @param {number} playerId the discarding player
+     * @param {number} targetCount the new (post-discard) hand count
+     */
+    _trimHiddenHandCount(playerId, targetCount) {
+        const deck = this.gamedatas.followerDeck;
+        if (!Array.isArray(deck)) {
+            return;
+        }
+        const isHiddenHand = (card) =>
+            card.location === 'hand'
+            && Number(card.ownerPlayerId) === Number(playerId)
+            && card.id === Game.FOLLOWER_HIDDEN_ID;
+        let count = 0;
+        for (const card of deck) {
+            if (isHiddenHand(card)) {
+                count++;
+            }
+        }
+        const toRemove = count - targetCount;
+        if (toRemove <= 0) {
+            return;
+        }
+        // Remove from the end (order is irrelevant — the hidden cards are
+        // indistinguishable).
+        let removed = 0;
+        for (let i = deck.length - 1; i >= 0 && removed < toRemove; i--) {
+            if (isHiddenHand(deck[i])) {
+                deck.splice(i, 1);
+                removed++;
+            }
         }
     }
 

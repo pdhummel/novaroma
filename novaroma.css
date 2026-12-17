@@ -1070,6 +1070,123 @@
     text-align: center;
 }
 
+/* ============ Trade action overlays (discard selection + purchase) =========
+ *
+ * Two full-screen overlays opened from the Trade action's status-bar buttons
+ * (Game.js TradeAction), reusing the hand-reveal popup's styling (the same
+ * .nr-follower-hand-popup* classes for the backdrop / panel / header / cards
+ * area — so they look identical and sit above the whole UI):
+ *   - the discard popup: the player's own hand as SELECTABLE cards (pick exactly
+ *     2, then confirm) — .nr-trade-selectable / .nr-trade-selected /
+ *     .nr-trade-select-badge, with a confirm footer (.nr-trade-popup-footer /
+ *     .nr-trade-popup-confirm);
+ *   - the purchase popup: the 5 goods as clickable icon buttons
+ *     (.nr-trade-buy-grid / .nr-trade-good / .nr-trade-good-icon /
+ *     .nr-trade-good-label).
+ * The discard pile itself is not visualized (the requirement).
+ */
+
+/* A selectable Follower Card in the discard popup (a card face the player
+ * clicks to toggle selection; the highlight ring + the 1./2. badge show which
+ * are chosen, a third click is ignored). */
+.nr-follower-hand-popup .nr-trade-selectable {
+    cursor: pointer;
+}
+.nr-follower-hand-popup .nr-trade-selectable:hover {
+    filter: brightness(1.08);
+}
+/* The selected state: a highlight ring around the card (the card is
+ * position: relative, so the badge below anchors to it). */
+.nr-follower-hand-popup .nr-trade-selected {
+    outline: 3px solid #f2c14e;
+    outline-offset: 1px;
+}
+/* The selection-order badge (1 or 2) in the card's top-left corner. */
+.nr-trade-select-badge {
+    position: absolute;
+    top: 0;
+    left: 0;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 3px;
+    font: 700 12px/18px system-ui, sans-serif;
+    color: #1a1622;
+    background: #f2c14e;
+    border-radius: 0 0 6px 0;
+    text-align: center;
+    z-index: 2;
+}
+
+/* The discard popup's confirm footer + button (enabled only when exactly 2
+ * cards are selected). */
+.nr-trade-popup-footer {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+}
+.nr-trade-popup-confirm {
+    min-width: 180px;
+    padding: 9px 16px;
+    font: 600 14px/1 system-ui, sans-serif;
+    color: #1a1622;
+    background: #f2c14e;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+}
+.nr-trade-popup-confirm:not(:disabled):hover {
+    background: #e0ad3d;
+}
+.nr-trade-popup-confirm:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+/* The purchase popup: a grid of the 5 goods (click one to buy it for 1 Coin). */
+.nr-trade-buy-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    justify-content: center;
+    align-content: flex-start;
+}
+/* One good (a clickable icon + label button). */
+.nr-trade-good {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    width: 84px;
+    padding: 10px 6px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 8px;
+    color: #fff;
+    cursor: pointer;
+}
+.nr-trade-good:hover {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(242, 193, 78, 0.6);
+}
+/* The good icon (img/<good>.png, chosen via [data-good], exactly like the
+ * board's goods tracker tokens — .nr-good[data-good=...]). */
+.nr-trade-good-icon {
+    width: 44px;
+    height: 44px;
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55));
+}
+.nr-trade-good-icon[data-good="wheat"] { background-image: url('img/wheat.png'); }
+.nr-trade-good-icon[data-good="wood"]  { background-image: url('img/wood.png'); }
+.nr-trade-good-icon[data-good="stone"] { background-image: url('img/stone.png'); }
+.nr-trade-good-icon[data-good="wine"]  { background-image: url('img/wine.png'); }
+.nr-trade-good-icon[data-good="horse"] { background-image: url('img/horse.png'); }
+.nr-trade-good-label {
+    font: 600 12px/1.1 system-ui, sans-serif;
+}
+
 /* ============ Follower Offer + draw-deck pile (main board, bottom-left) ====
  *
  * Rendered on the main board (#nr-board) by Game.js setupFollowerOffer: the 4
