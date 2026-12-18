@@ -384,6 +384,7 @@ namespace {
     // CleanupPhase (the transition targets, loaded so their ::class resolves and
     // their onEnteringState is testable).
     require __DIR__ . '/../modules/php/ForumArea.php';
+    require __DIR__ . '/../modules/php/Hippodrome.php';
     require __DIR__ . '/../modules/php/Game.php';
     require __DIR__ . '/../modules/php/States/ForumTurn.php';
     require __DIR__ . '/../modules/php/ActionStateBase.php';

@@ -136,7 +136,7 @@ ALTER TABLE `player` ADD `player_coins`      SMALLINT UNSIGNED NOT NULL DEFAULT 
 ALTER TABLE `player` ADD `player_influence`  TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Influence level (0-8, over 8 becomes 1 coin each)';
 ALTER TABLE `player` ADD `player_artisans`   TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Artisans currently held';
 ALTER TABLE `player` ADD `player_patricians` TINYINT UNSIGNED NOT NULL DEFAULT 3 COMMENT 'Patrician tokens in supply (3 at setup)';
-ALTER TABLE `player` ADD `player_legionnaires` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Legionnaire tokens in supply (0 normally, 2 at setup in a 2-player game; placed on the Forum after each Patrician and recalled in Cleanup each round)';
+ALTER TABLE `player` ADD `player_legionnaires` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Legionnaire tokens in supply (0 normally, 2 at setup in a 2-player game, placed on the Forum after each Patrician and recalled in Cleanup each round)';
 ALTER TABLE `player` ADD `player_achievements` TINYINT UNSIGNED NOT NULL DEFAULT 4 COMMENT 'Achievement tokens held (4 at setup)';
 ALTER TABLE `player` ADD `player_buildingblocks` TINYINT UNSIGNED NOT NULL DEFAULT 20 COMMENT 'Colored building blocks remaining (20 at setup, spent to place on the map)';
 
@@ -253,4 +253,45 @@ CREATE TABLE IF NOT EXISTS `follower_deck` (
   PRIMARY KEY (`follower_id`),
   UNIQUE KEY `uq_follower_deck_position` (`deck_position`),
   UNIQUE KEY `uq_follower_deck_id_str` (`follower_id_str`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;
+
+
+-- Hippodrome chariot tokens (the 9 chariots of the chariot-race area, above the
+-- Follower area on the main board).
+--
+-- At game start 5 of the 9 are chosen at random and the remaining 4 return to
+-- the box (rulebook setup step 9). Of the 5 in play: 1 is the Favored Chariot
+-- (face up on the Favored space 9B), 1 is the Upcoming Favored Chariot (face up,
+-- the top of the stack), and the other 3 are face down in the stack (9A),
+-- available for the subsequent rounds. The full set of 9 is persisted (like the
+-- follower_deck) so the in-play/box split and the Favored/Upcoming/available
+-- rotation (Cleanup step 2) are all tracked from this one table.
+--
+-- The token catalog (id, colour) and the board positions (Favored / Upcoming /
+-- stack) come from Bga\Games\NovaRoma\Hippodrome (single source of truth); this
+-- table only records the per-game selection. The front end renders the 5 in
+-- play from this table (the 4 `box` rows are returned to the box and not drawn),
+-- so the DOM always matches the backend representation (mirroring
+-- forum_action / follower_deck).
+--
+-- Columns match Hippodrome::buildRandomChariotSelection() and the INSERT in
+-- Game::setupHippodrome():
+--   chariot_id_str : DOM id of the token, e.g. 'chariot-red-0'
+--   color          : the track colour (red / blue / white; the token races on
+--                    the matching track)
+--   location       : favored / upcoming / available / box
+--   position       : order within the location group (favored/upcoming = 0;
+--                    available = stack order, 0 = top = next Upcoming; box = 0)
+--   left / top     : the % board coordinates of the location (from Hippodrome,
+--                    0/0 for the box which is not rendered)
+CREATE TABLE IF NOT EXISTS `hippodrome_chariot` (
+  `chariot_id`     INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `chariot_id_str` VARCHAR(32) NOT NULL COMMENT 'DOM id, e.g. chariot-red-0',
+  `color`          VARCHAR(8) NOT NULL COMMENT 'red / blue / white (the track colour)',
+  `location`       VARCHAR(12) NOT NULL DEFAULT 'box' COMMENT 'favored / upcoming / available / box',
+  `position`       TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Order within the location group (available = stack order, 0 = top)',
+  `left`           FLOAT NOT NULL DEFAULT 0 COMMENT 'Location X position, % of board (0-100, 0 for the box)',
+  `top`            FLOAT NOT NULL DEFAULT 0 COMMENT 'Location Y position, % of board (0-100, 0 for the box)',
+  PRIMARY KEY (`chariot_id`),
+  UNIQUE KEY `uq_hippodrome_chariot_id_str` (`chariot_id_str`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;

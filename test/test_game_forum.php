@@ -305,6 +305,7 @@ namespace {
     use Bga\GameFramework\Table;
 
     require __DIR__ . '/../modules/php/ForumArea.php';
+    require __DIR__ . '/../modules/php/Hippodrome.php';
     require __DIR__ . '/../modules/php/Game.php';
 
     $failures = [];

@@ -197,6 +197,7 @@ namespace {
     require __DIR__ . '/../modules/php/ForumArea.php';
     require __DIR__ . '/../modules/php/FollowerCards.php';
     require __DIR__ . '/../modules/php/PlayerBoard.php';
+    require __DIR__ . '/../modules/php/Hippodrome.php';
     require __DIR__ . '/../modules/php/Game.php';
     require __DIR__ . '/../modules/php/States/EmperorPhase.php';
 

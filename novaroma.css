@@ -1279,4 +1279,96 @@
     pointer-events: none;
 }
 
+/* ============ Hippodrome (the chariot-race area, above the Follower area) ====
+ *
+ * A persistent board layer on the main board (#nr-board), like the action tiles
+ * and the Emperor figure. The 5 in-play chariot tokens come from the backend
+ * (gamedatas.hippodrome, seeded by Game::setupHippodrome / Hippodrome, then
+ * rotated by the Cleanup phase):
+ *   - .nr-chariot       a face-up chariot token (the Favored or the Upcoming
+ *                       Favored Chariot); the colour (red / blue / white) selects
+ *                       the token art (img/<color>-chariot.png) via [data-color];
+ *   - .nr-chariot-stack the face-down stack (9A) of the available chariots (a
+ *                       single img/chariot-back.png) with a count badge.
+ *
+ * POSITIONING: the backend sends the CENTER of the printed chariot space
+ * (left/top, % of the board), and these rules centre the element on it via
+ * transform: translate(-50%, -50%) (the chariot art has a fixed, near-square
+ * aspect ratio, so background-size: contain keeps it centred). This differs from
+ * the action tiles / Emperor figure (whose left/top is the top-left corner); the
+ * chariots are centred because their board position is a printed point, not a
+ * grid cell corner.
+ *
+ * NOTE: the chariot size (CHARIOT_SIZE %) and the three board positions (Favored
+ * / Upcoming / stack, set on the backend, Hippodrome::FAVORED_POSITION /
+ * UPCOMING_POSITION / STACK_POSITION) are measured against the board art and may
+ * need fine-tuning.
+ */
+
+/* The face-up chariot token (the Favored or Upcoming Favored Chariot). */
+.nr-chariot {
+    position: absolute;
+    width: 3.0%;
+    height: 3.0%;
+    /* Centre the token on the printed chariot space (left/top is the center). */
+    transform: translate(-50%, -50%);
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    pointer-events: auto;
+    cursor: default;
+    z-index: 5;
+}
+
+/* The token art is selected by colour (like the Patrician [data-board] map):
+ * the JS only sets data-color, the file lives here so its URL resolves relative
+ * to this stylesheet. */
+.nr-chariot[data-color="red"]   { background-image: url('img/red-chariot.png'); }
+.nr-chariot[data-color="blue"]  { background-image: url('img/blue-chariot.png'); }
+.nr-chariot[data-color="white"] { background-image: url('img/white-chariot.png'); }
+
+/* Hover: a faint lift so the token reads as interactive (later). */
+.nr-chariot:hover {
+    filter: brightness(1.08);
+    z-index: 6;
+}
+
+/* The face-down stack (9A) of the available chariots: a single
+ * img/chariot-back.png, centred on the stack position (like a face-up chariot),
+ * with a count badge (how many chariots are in the stack, 3 at the start). */
+.nr-chariot-stack {
+    position: absolute;
+    width: 3.0%;
+    height: 3.0%;
+    transform: translate(-50%, -50%);
+    background-image: url('img/chariot-back.png');
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    pointer-events: none;
+    cursor: default;
+    z-index: 4;
+}
+
+/* The stack count badge (top-right corner, like the follower-deck count badge):
+ * how many chariots are in the face-down stack (the supply for the later rounds). */
+.nr-chariot-stack-count {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 3px;
+    border-radius: 8px;
+    background: rgba(26, 22, 34, 0.9);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85), 0 1px 2px rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font: 700 11px/1 system-ui, sans-serif;
+    pointer-events: none;
+}
+
+
 

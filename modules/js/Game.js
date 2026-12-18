@@ -151,6 +151,25 @@
  * @property {number} bgPosY        sprite background-position Y, %
  */
 /**
+ * One chariot token of the Hippodrome (the chariot-race area, above the Follower
+ * area) as produced by the backend (Game::getHippodromeState, from the
+ * hippodrome_chariot table, seeded by setupHippodrome from Hippodrome). The 5
+ * in-play tokens are sent (the 4 returned to the box are not); the front end
+ * renders them verbatim: the Favored and Upcoming tokens face up (their colour
+ * visible), and the available tokens as a face-down stack (a count badge).
+ *
+ * @typedef {Object} HippodromeChariot
+ * @property {string} id       DOM id, e.g. "chariot-red-0"
+ * @property {string} color    the track colour (red / blue / white; selects the
+ *                             token art, img/<color>-chariot.png)
+ * @property {string} location favored / upcoming / available
+ * @property {number} position order within the location group (favored/upcoming
+ *                             = 0; available = stack order, 0 = top = next
+ *                             Upcoming)
+ * @property {number} left     location X position, % of board
+ * @property {number} top      location Y position, % of board
+ */
+/**
  * @typedef {Gamedatas<NovaRomaPlayer> & {
  *   me: number,
  *   forumActionPlacement: ForumActionPlacement[],
@@ -158,7 +177,8 @@
  *   emperorPlacement: EmperorPlacement | null,
  *   forumPlacements: ForumPlacement[],
  *   estateGrids: { [playerId: number]: EstateGridCell[] },
- *   followerDeck: FollowerDeckCard[]
+ *   followerDeck: FollowerDeckCard[],
+ *   hippodrome: HippodromeChariot[]
  * }} NovaRomaGamedatas
  */
 /**
@@ -1453,6 +1473,14 @@ export class Game {
         // via a "followerMoved" notification after a Recruit / offer refill.
         this.setupFollowerOffer();
 
+        // Set up the Hippodrome (the chariot-race area, above the Follower area):
+        // the Favored and Upcoming chariots face up, and the available chariots
+        // as a face-down stack. A persistent board layer, like the action tiles
+        // and the Emperor figure. The 5 in-play tokens come from the backend
+        // (gamedatas.hippodrome, seeded by setupHippodrome — the random 5 of 9 —
+        // then rotated by the Cleanup phase's Favored Chariot step).
+        this.setupHippodrome();
+
         // Setup game notifications to handle (see "setupNotifications" method below)
         this.setupNotifications();
 
@@ -2625,6 +2653,155 @@ export class Game {
             document.removeEventListener('keydown', this._followerHandPopupKeydown);
             this._followerHandPopupKeydown = null;
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Hippodrome (the chariot-race area, above the Follower area).
+    //
+    // A persistent board layer on the main board (#nr-board), like the action
+    // tiles and the Emperor figure: drawn once in setup() and (in a later step,
+    // the Cleanup phase's Favored Chariot rotation) kept in sync live.
+    //
+    // The 5 in-play chariot tokens come from the backend (gamedatas.hippodrome,
+    // seeded by setupHippodrome — the random 5 of 9 — then rotated by the Cleanup
+    // phase). Each carries its board position (left/top, the CENTER of the
+    // printed chariot space; the CSS centres the element on it via
+    // transform: translate(-50%, -50%)) and its colour (red / blue / white, which
+    // selects the token art, img/<color>-chariot.png, in the CSS).
+    //
+    //   - the Favored chariot (location = "favored") is drawn face up (its colour
+    //     visible) on the Favored Chariot space (9B);
+    //   - the Upcoming Favored chariot (location = "upcoming") is drawn face up on
+    //     the Upcoming space (the top of the stack, flipped up);
+    //   - the available chariots (location = "available", 3 at the start) are
+    //     drawn as a single face-down stack (img/chariot-back.png) with a count
+    //     badge at the stack space (9A).
+    //
+    // TODO (Race / Cleanup, a later step): move chariots onto the 3 tracks
+    // (red / blue / white) as players race, and rotate Favored -> (awarded) /
+    // Upcoming -> Favored / top-of-stack -> Upcoming in Cleanup.
+
+    /**
+     * Set up the Hippodrome (the chariot-race area) on the main board, from
+     * gamedatas.hippodrome. Idempotent: the previously rendered chariot elements
+     * are removed first, so a setup re-run (or a future rotation notification)
+     * does not leave a stale element behind. Mirrors setupFollowerOffer /
+     * setupEmperorStack.
+     */
+    setupHippodrome() {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return;
+        }
+        // Idempotent: clear any previously rendered chariot elements first.
+        board.querySelectorAll('.nr-chariot, .nr-chariot-stack').forEach((el) => el.remove());
+
+        const chariots = (this.gamedatas && this.gamedatas.hippodrome) || [];
+        if (chariots.length === 0) {
+            // No tokens yet (e.g. the hippodrome_chariot table has not been
+            // created for this table). Log so it is visible during development;
+            // the rest of the board still renders.
+            console.warn('setupHippodrome: no hippodrome tokens in gamedatas; Hippodrome left empty.');
+            return;
+        }
+
+        // The Favored and Upcoming are each a single face-up chariot.
+        const favored = chariots.find((c) => c.location === 'favored');
+        if (favored) {
+            this.renderChariot(favored, 'nr-hippodrome-favored');
+        }
+        const upcoming = chariots.find((c) => c.location === 'upcoming');
+        if (upcoming) {
+            this.renderChariot(upcoming, 'nr-hippodrome-upcoming');
+        }
+
+        // The available chariots (the face-down stack, 9A) are drawn as a single
+        // face-down pile with a count badge, in stack order (0 = top).
+        const available = chariots
+            .filter((c) => c.location === 'available')
+            .sort((a, b) => Number(a.position) - Number(b.position));
+        this.renderChariotStack(available);
+    }
+
+    /**
+     * Render one face-up chariot token (the Favored or the Upcoming) at its board
+     * position. left/top is the CENTER of the printed chariot space; the CSS
+     * centres the element on it (transform: translate(-50%, -50%)). The token art
+     * is selected by its colour (data-color -> img/<color>-chariot.png, in the
+     * CSS, like the Patrician [data-board] map).
+     *
+     * @param {HippodromeChariot} chariot the chariot to render
+     * @param {string} elementId the DOM id of the rendered element
+     * @returns {HTMLElement|null} the chariot element (null if the board is absent)
+     */
+    renderChariot(chariot, elementId) {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return null;
+        }
+        // Idempotent: remove any previously rendered element with this id.
+        document.getElementById(elementId)?.remove();
+
+        const el = document.createElement('div');
+        el.id = elementId;
+        el.className = 'nr-chariot';
+        el.dataset.chariotId = chariot.id;
+        el.dataset.color = chariot.color;
+        el.dataset.location = chariot.location;
+        el.title = `${chariot.color.charAt(0).toUpperCase() + chariot.color.slice(1)} chariot (${chariot.location})`;
+
+        // Position on the printed chariot space (the CSS centres the element on
+        // this center point via transform: translate(-50%, -50%)).
+        el.style.left = `${chariot.left}%`;
+        el.style.top = `${chariot.top}%`;
+
+        board.appendChild(el);
+        return el;
+    }
+
+    /**
+     * Render the available (face-down) chariot tokens as a single face-down
+     * stack (img/chariot-back.png) at the stack space (9A), with a count badge
+     * (how many are in the stack). The stack is the "supply" for the subsequent
+     * rounds: each round the Upcoming becomes Favored and the top of the stack
+     * becomes the new Upcoming (Cleanup step 2), so the count drops one per round
+     * (3 at the start of the game).
+     *
+     * @param {HippodromeChariot[]} available the available tokens (stack order,
+     *   0 = top), sorted by position
+     * @returns {HTMLElement|null} the stack element (null if the board is absent)
+     */
+    renderChariotStack(available) {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return null;
+        }
+        document.getElementById('nr-hippodrome-stack')?.remove();
+
+        const count = available.length;
+        // All available tokens share the stack position; draw the pile at the
+        // top (first) token's position, falling back to 0/0 if the stack is empty.
+        const top = available[0];
+        const left = top ? top.left : 0;
+        const topY = top ? top.top : 0;
+
+        const el = document.createElement('div');
+        el.id = 'nr-hippodrome-stack';
+        el.className = 'nr-chariot-stack';
+        el.dataset.count = String(count);
+        el.title = `Chariot stack: ${count} ${count === 1 ? 'token' : 'tokens'} available`;
+        // The pile is centred on the stack position (like the face-up chariots).
+        el.style.left = `${left}%`;
+        el.style.top = `${topY}%`;
+
+        // The count badge (top-right corner, like the follower-deck count badge).
+        const badge = document.createElement('span');
+        badge.className = 'nr-chariot-stack-count';
+        badge.textContent = String(count);
+        el.appendChild(badge);
+
+        board.appendChild(el);
+        return el;
     }
 
     ///////////////////////////////////////////////////

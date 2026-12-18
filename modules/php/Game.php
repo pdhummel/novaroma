@@ -20,6 +20,7 @@ namespace Bga\Games\NovaRoma;
 
 use Bga\Games\NovaRoma\ForumArea;
 use Bga\Games\NovaRoma\FollowerCards;
+use Bga\Games\NovaRoma\Hippodrome;
 use Bga\Games\NovaRoma\PlayerBoard;
 use Bga\Games\NovaRoma\States\EmperorPhase;
 use Bga\GameFramework\Components\Counters\PlayerCounter;
@@ -39,6 +40,15 @@ class Game extends \Bga\GameFramework\Table
      * @see \Bga\Games\NovaRoma\ForumArea
      */
     private const FORUM_ACTION_COUNT = ForumArea::SPRITE_COLS * ForumArea::SPRITE_ROWS;
+
+    /**
+     * The total number of chariot tokens in the Hippodrome (3 per track colour:
+     * red / blue / white). At game start IN_PLAY of them are chosen at random and
+     * the rest return to the box (Hippodrome::buildRandomChariotSelection). Used
+     * by setupHippodrome as a defensive count guard (a bug would corrupt the
+     * whole game, so it fails loudly rather than persist a broken set).
+     */
+    private const HIPP_ODROME_CHARIOT_COUNT = Hippodrome::TOTAL;
 
     /**
      * Emperor tiles shuffled into the stack for a standard (1-4 player,
@@ -267,6 +277,64 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
+     * Setup the Hippodrome (the chariot-race area) at game start (rulebook setup
+     * step 9).
+     *
+     * 5 of the 9 chariot tokens are chosen at random (the remaining 4 return to
+     * the box). Of the 5 in play, 1 is the Favored Chariot (face up on the
+     * Favored space 9B), 1 is the Upcoming Favored Chariot (face up, the top of
+     * the stack) and the other 3 are face down in the stack (9A), available for
+     * the subsequent rounds. The whole set of 9 (with its in-play/box split and
+     * the Favored/Upcoming/available assignment) is persisted to
+     * hippodrome_chariot so the Favored/Upcoming rotation (Cleanup step 2) is
+     * tracked from the table. The token catalog, the board positions and the SQL
+     * VALUES list all come from Hippodrome (single source of truth).
+     *
+     * This mirrors setupEmperorStack (a count guard fails loudly rather than
+     * persist a broken set) and setupForumArea (the catalog + positions come from
+     * the dedicated area class).
+     *
+     * @return void
+     */
+    private function setupHippodrome(): void
+    {
+        $placement = Hippodrome::buildRandomChariotSelection();
+
+        // Defensive guards: a bug here would corrupt the board for the whole
+        // game, so fail loudly rather than persist a broken chariot set.
+        if (count($placement) !== self::HIPP_ODROME_CHARIOT_COUNT) {
+            throw new \RuntimeException(
+                sprintf(
+                    'Hippodrome produced %d chariots, expected %d',
+                    count($placement),
+                    self::HIPP_ODROME_CHARIOT_COUNT
+                )
+            );
+        }
+
+        // Exactly one Favored and one Upcoming, and IN_PLAY in play (the rest
+        // box) — the invariant the Favored/Upcoming rotation relies on.
+        $locations = array_map(
+            static fn (array $p): string => (string) $p['location'],
+            $placement
+        );
+        $favored = count(array_filter($locations, static fn (string $l): bool => $l === Hippodrome::LOCATION_FAVORED));
+        $upcoming = count(array_filter($locations, static fn (string $l): bool => $l === Hippodrome::LOCATION_UPCOMING));
+        if ($favored !== 1 || $upcoming !== 1) {
+            throw new \RuntimeException(
+                sprintf('Hippodrome produced %d Favored / %d Upcoming, expected 1 / 1', $favored, $upcoming)
+            );
+        }
+
+        static::DbQuery(
+            sprintf(
+                "INSERT INTO hippodrome_chariot (chariot_id_str, color, location, position, `left`, `top`) VALUES %s",
+                Hippodrome::buildInsertValues($placement)
+            )
+        );
+    }
+
+    /**
      * Number of Emperor tiles shuffled into the stack at game start.
      *
      * The starting stack size depends on the variant:
@@ -481,6 +549,58 @@ class Game extends \Bga\GameFramework\Table
         }
 
         return $placement;
+    }
+
+    /**
+     * Get the Hippodrome (chariot-race area) state for the front end: the chariot
+     * tokens currently in play (location != box), projected from the persisted
+     * hippodrome_chariot table.
+     *
+     * The 5 in-play tokens are returned, each with its DOM id, colour, location
+     * (favored / upcoming / available) and position, plus the board % coordinates
+     * (left/top) of its location (from Hippodrome::chariotPosition, the single
+     * source of truth for the Hippodrome geometry). The 4 tokens returned to the
+     * box (location = box) are NOT sent — they are not rendered and are irrelevant
+     * to the UI (rulebook: returned to the box without being looked at).
+     *
+     * The front end renders these verbatim (Game.js setupHippodrome): the Favored
+     * and Upcoming tokens face up (their colour visible), and the available
+     * tokens as a face-down stack (a count badge). Ordered by location then
+     * position so the front end can group the Favored / Upcoming / available stably
+     * (the available position is the stack order, 0 = top = next Upcoming).
+     *
+     * @return array<int, array{
+     *     id: string, color: string, location: string, position: int,
+     *     left: float, top: float}>
+     */
+    public function getHippodromeState(): array
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT chariot_id_str, color, location, position, `left`, `top` " .
+            "FROM hippodrome_chariot WHERE location <> 'box' " .
+            "ORDER BY location, position"
+        );
+
+        // Coerce numeric fields to floats (the DB returns strings) so the JSON
+        // sent to the front end carries real numbers, matching Hippodrome.
+        $state = [];
+        if (is_array($rows)) {
+            foreach ($rows as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $state[] = [
+                    'id'       => (string)$row['chariot_id_str'],
+                    'color'    => (string)$row['color'],
+                    'location' => (string)$row['location'],
+                    'position' => (int)$row['position'],
+                    'left'     => (float)$row['left'],
+                    'top'      => (float)$row['top'],
+                ];
+            }
+        }
+
+        return $state;
     }
 
     /**
@@ -2209,8 +2329,15 @@ class Game extends \Bga\GameFramework\Table
         // read their own hand.
         $result["followerDeck"] = $this->getFollowerDeckState($currentPlayerId);
 
-        // TODO: ships, hippodrome tokens and the Mosaic board (plus the per-turn
-        // action state) are not modelled yet.
+        // The Hippodrome (chariot-race area) state: the chariot tokens in play
+        // (the Favored, the Upcoming, and the face-down available stack; the 4
+        // returned to the box are not sent). Seed by setupHippodrome — the 5
+        // random tokens of the 9 — then rotated by the Cleanup phase's Favored
+        // Chariot step.
+        $result["hippodrome"] = $this->getHippodromeState();
+
+        // TODO: ships and the Mosaic board (plus the per-turn action state) are
+        // not modelled yet.
 
         return $result;
     }
@@ -2301,6 +2428,11 @@ class Game extends \Bga\GameFramework\Table
         // Setup the Follower draw deck (all 40 cards shuffled, top first) and
         // deal each player their 2-card starting hand (rulebook setup step 18).
         $this->setupFollowerDeck(array_keys($players));
+
+        // Setup the Hippodrome (the 5 chariot tokens in play: 1 Favored, 1
+        // Upcoming, 3 in the face-down stack; the other 4 return to the box).
+        // Rulebook setup step 9.
+        $this->setupHippodrome();
 
         // Activate the first player (First Player Token holder) once everything
         // has been initialized and ready. The first player is the active player
