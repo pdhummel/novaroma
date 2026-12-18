@@ -170,6 +170,32 @@
  * @property {number} top      location Y position, % of board
  */
 /**
+ * One player wheel token of a Hippodrome race track (the player's race position
+ * on a track) as produced by the backend (Game::getWheelsState, from the
+ * hippodrome_wheel table, seeded by setupWheels from Hippodrome::wheels). Every
+ * player has one wheel per track (3 tracks), all at position 0 at game start. A
+ * player's standing on a track is the triple (track, position, stack_order):
+ * stack_order 0 is the top of the stack, the highest is the bottom (the Favored
+ * Chariot tie-break winner). The front end draws each wheel at its slot
+ * (left/top, the track position) plus a small diagonal fan offset per stack
+ * order (see setupWheels / renderWheel).
+ *
+ * @typedef {Object} HippodromeWheel
+ * @property {string} id         DOM id, e.g. "wheel-1-red"
+ * @property {number} playerId   the owning player id (the wheel is player+track)
+ * @property {string} color      the player colour (hex, e.g. "800080"; selects
+ *                               the token art img/<name>-wheel.png via the
+ *                               playerBoardName hex->name map)
+ * @property {string} track      the track (red / blue / white)
+ * @property {number} position   the position on the track (0-7, 0 = start)
+ * @property {number} stackOrder the order in the stack at the position
+ *                               (0 = top; the highest is the bottom)
+ * @property {number} left       slot X position, % of board (the fan offset is
+ *                               applied on top of this)
+ * @property {number} top        slot Y position, % of board (the fan offset is
+ *                               applied on top of this)
+ */
+/**
  * @typedef {Gamedatas<NovaRomaPlayer> & {
  *   me: number,
  *   forumActionPlacement: ForumActionPlacement[],
@@ -178,7 +204,8 @@
  *   forumPlacements: ForumPlacement[],
  *   estateGrids: { [playerId: number]: EstateGridCell[] },
  *   followerDeck: FollowerDeckCard[],
- *   hippodrome: HippodromeChariot[]
+ *   hippodrome: HippodromeChariot[],
+ *   wheels: HippodromeWheel[]
  * }} NovaRomaGamedatas
  */
 /**
@@ -1335,6 +1362,29 @@ class ProduceAction extends ActionStateBase {
 // top-right corner (see renderChariotStack).
 const CHARIOT_SIZE = 3.0;
 
+// The size of a wheel token (a player's race position on a track), in % of the
+// board. This MUST match the width/height of .nr-wheel in novaroma.css. Measured
+// to sit just inside the ~2.8% printed track slots (smaller than the chariots) so
+// a fanned stack of up to 4 wheels still reads clearly.
+const WHEEL_SIZE = 2.5;
+
+// The diagonal fan step (in % of the board) by which each wheel in a stack is
+// offset from the one below it, per stack order: wheel k is drawn at
+// (slot.left + k * STACK_STEP_X, slot.top - k * STACK_STEP_Y). A small up-right
+// diagonal keeps a stack of up to 4 wheels within one position's width while
+// making every wheel (and its order) visible — the top of the stack (order 0)
+// sits on the slot, the deeper wheels peek out to the upper-right. This MUST
+// match the fan offset described in the .nr-wheel docs (novaroma.css).
+const STACK_STEP_X = 0.6;
+const STACK_STEP_Y = 0.6;
+
+// The base z-index of a wheel: the top of the stack (order 0) is drawn on top
+// (z-index WHEEL_Z_BASE) and each deeper wheel one lower (WHEEL_Z_BASE - order),
+// so a fanned stack reads correctly. Above the board's other layers (the
+// chariots at 5-7, the board at 1-10) and far below the hand-reveal popup
+// (10000).
+const WHEEL_Z_BASE = 15;
+
 export class Game {
     /**
      * @param {Bga} bga
@@ -1486,6 +1536,14 @@ export class Game {
         // (gamedatas.hippodrome, seeded by setupHippodrome — the random 5 of 9 —
         // then rotated by the Cleanup phase's Favored Chariot step).
         this.setupHippodrome();
+
+        // Set up the Hippodrome wheel tokens (the player race positions on the 3
+        // tracks): one wheel per player per track, all at position 0 at game start
+        // (rulebook setup step 10), fanned out per stack order. A persistent board
+        // layer, like the chariots. The wheels come from the backend (gamedatas.
+        // wheels, seeded by setupWheels — one per player per track — then moved
+        // live by the Race action).
+        this.setupWheels();
 
         // Setup game notifications to handle (see "setupNotifications" method below)
         this.setupNotifications();
@@ -2839,6 +2897,114 @@ export class Game {
         badge.style.top = `${topY - CHARIOT_SIZE / 2}%`;
         board.appendChild(badge);
 
+        return el;
+    }
+
+    /**
+     * Set up the Hippodrome wheel tokens (the player race positions on the 3
+     * tracks) on the main board, from gamedatas.wheels. A persistent board layer,
+     * like the chariots (setupHippodrome): drawn once in setup() and, later, kept
+     * in sync live by the Race action's "wheelMoved" notification.
+     *
+     * Each wheel is a player's standing on one track — the triple (track,
+     * position, stack order). The backend (getWheelsState) sends each wheel's slot
+     * (left/top, the track position from Hippodrome::trackPosition) and its stack
+     * order (0 = top of the stack). This renderer draws each wheel at its slot,
+     * fanned out by a small diagonal offset per stack order (STACK_STEP_X/Y), so a
+     * stack of up to 4 wheels (every player at position 0 at game start) is fanned
+     * out: every wheel is visible and its order reads by its place in the fan — the
+     * top of the stack (order 0) on the slot, the deeper wheels peeking out to the
+     * upper-right. The CSS centres each wheel on its fanned point and selects the
+     * art by the player colour (data-color -> img/<name>-wheel.png).
+     *
+     * Idempotent: the previously rendered wheel elements are removed first, so a
+     * setup re-run (or a later "wheelMoved" notification) does not leave a stale
+     * element behind. Mirrors setupHippodrome / setupFollowerOffer.
+     */
+    setupWheels() {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return;
+        }
+        // Idempotent: clear any previously rendered wheel elements first.
+        board.querySelectorAll('.nr-wheel').forEach((el) => el.remove());
+
+        const wheels = (this.gamedatas && this.gamedatas.wheels) || [];
+        if (wheels.length === 0) {
+            // No wheels yet (e.g. the hippodrome_wheel table has not been created
+            // for this table). Log so it is visible during development; the rest
+            // of the board still renders.
+            console.warn('setupWheels: no wheels in gamedatas; Hippodrome tracks left empty.');
+            return;
+        }
+
+        // Draw every wheel. The backend order (track, position, stack_order)
+        // already groups a stack (top first); the per-wheel element id is unique
+        // and the z-index + the fan offset do the layering, so DOM order does not
+        // affect the result.
+        for (const wheel of wheels) {
+            this.renderWheel(wheel);
+        }
+    }
+
+    /**
+     * Render one wheel token (a player's race position) at its track slot, fanned
+     * out by its stack order. left/top is the CENTER of the track position (the
+     * slot, from the backend); the wheel is drawn at
+     * (left + stackOrder * STACK_STEP_X, top - stackOrder * STACK_STEP_Y), so a
+     * stack fans to the upper-right with the top of the stack (order 0) on the
+     * slot. The CSS centres the wheel on that point (transform: translate(-50%,
+     * -50%)) and selects the art by the player colour name (data-color ->
+     * img/<name>-wheel.png; the player's hex colour is resolved to its name via
+     * playerBoardName, the same map as the player board / Patrician).
+     *
+     * The z-index puts the top of the stack (order 0) on top (WHEEL_Z_BASE) and
+     * each deeper wheel one lower (WHEEL_Z_BASE - stackOrder), so the fan reads
+     * correctly.
+     *
+     * @param {HippodromeWheel} wheel the wheel to render
+     * @returns {HTMLElement|null} the wheel element (null if the board is absent)
+     */
+    renderWheel(wheel) {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return null;
+        }
+        // Idempotent: remove any previously rendered element with this id.
+        document.getElementById(wheel.id)?.remove();
+
+        // The player colour NAME (from the hex), used both for the art (the CSS
+        // map) and the hover text — like the Patrician.
+        const colorName = Game.playerBoardName(wheel.color);
+        const order = Number(wheel.stackOrder) || 0;
+
+        // The fan offset per stack order: the top of the stack (order 0) sits on
+        // the slot; each deeper wheel is offset up-and-to-the-right. Round to 2
+        // decimals so the DOM carries clean values (the offset is a float product,
+        // e.g. 10.69 + 0.6 would otherwise be 11.290000000000001).
+        const round2 = (x) => Math.round(x * 100) / 100;
+        const left = round2(Number(wheel.left) + order * STACK_STEP_X);
+        const topY = round2(Number(wheel.top) - order * STACK_STEP_Y);
+
+        const el = document.createElement('div');
+        el.id = wheel.id;
+        el.className = 'nr-wheel';
+        el.dataset.playerId = String(wheel.playerId);
+        el.dataset.color = colorName;
+        el.dataset.track = wheel.track;
+        el.dataset.position = String(wheel.position);
+        el.dataset.stackOrder = String(order);
+        // The top of the stack (order 0) is drawn on top (highest z-index); each
+        // deeper wheel (higher order) sits behind it.
+        el.style.zIndex = String(WHEEL_Z_BASE - order);
+        el.title = `${colorName} wheel · ${wheel.track} track · position ${wheel.position} · stack order ${order} (0 = top of the stack)`;
+
+        // Position on the track slot (the CSS centres the element on this center
+        // point via transform: translate(-50%, -50%)).
+        el.style.left = `${left}%`;
+        el.style.top = `${topY}%`;
+
+        board.appendChild(el);
         return el;
     }
 

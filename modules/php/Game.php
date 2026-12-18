@@ -335,6 +335,61 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
+     * Setup the Hippodrome wheel tokens (the player race positions) at game start
+     * (rulebook setup step 10: "Place 1 Hippodrome Tracker from each player on the
+     * starting spaces of the 3 hippodrome tracks. Stack them in any order.").
+     *
+     * Each player places one wheel token of their colour on the starting space
+     * (position 0) of every track (3 tracks), so a N-player game has 3N wheels. The
+     * wheel set is built by Hippodrome::wheels (single source of truth for the
+     * track geometry and the initial stack order, player id ascending: the smallest
+     * id is the top of the stack) and persisted to hippodrome_wheel — mirroring
+     * setupHippodrome (the chariots) and setupForumArea (the catalog + positions
+     * come from the dedicated area class).
+     *
+     * The players (id + colour) are read from the player table, which the player
+     * INSERT above has already populated after reattributeColorsBasedOnPreferences
+     * has finalised the colours, so the wheels always match the actual players.
+     *
+     * A defensive guard fails loudly if the produced wheel count is not (players x
+     * tracks) — a bug here would corrupt the board for the whole game.
+     *
+     * @return void
+     */
+    private function setupWheels(): void
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT player_id, player_color FROM player ORDER BY player_id"
+        );
+        $players = array_map(
+            static fn (array $p): array => [
+                'player_id'    => (int) $p['player_id'],
+                'player_color' => (string) $p['player_color'],
+            ],
+            (array) $rows
+        );
+
+        $wheels = Hippodrome::wheels($players);
+
+        // Defensive guard: exactly one wheel per player per track (players x
+        // tracks). A bug in the catalog or the read would corrupt the board for
+        // the whole game, so fail loudly rather than persist a broken wheel set.
+        $expected = count($players) * count(Hippodrome::TRACK_COLORS);
+        if (count($wheels) !== $expected) {
+            throw new \RuntimeException(
+                sprintf('Hippodrome produced %d wheels, expected %d', count($wheels), $expected)
+            );
+        }
+
+        static::DbQuery(
+            sprintf(
+                "INSERT INTO hippodrome_wheel (wheel_id_str, player_id, color, track, position, stack_order, `left`, `top`) VALUES %s",
+                Hippodrome::buildWheelInsertValues($wheels)
+            )
+        );
+    }
+
+    /**
      * Number of Emperor tiles shuffled into the stack at game start.
      *
      * The starting stack size depends on the variant:
@@ -596,6 +651,59 @@ class Game extends \Bga\GameFramework\Table
                     'position' => (int)$row['position'],
                     'left'     => (float)$row['left'],
                     'top'      => (float)$row['top'],
+                ];
+            }
+        }
+
+        return $state;
+    }
+
+    /**
+     * Get the Hippodrome wheel state for the front end: the player race positions
+     * (one wheel per player per track), projected from the persisted
+     * hippodrome_wheel table.
+     *
+     * Every wheel is returned (unlike the chariots, there is no "box" to filter —
+     * every player has a wheel on every track), each with its DOM id, owning player
+     * id, colour (the hex as stored; the FE resolves the token art
+     * img/<name>-wheel.png from it, like the player board), track (red / blue /
+     * white), position on the track (0-7), stack order (0 = top of the stack) and
+     * the slot's board % coordinates (left/top, from Hippodrome::trackPosition, the
+     * single source of truth). The front end (setupWheels) draws each wheel at its
+     * slot plus a small diagonal fan offset per stack order, so the DOM always
+     * matches this model.
+     *
+     * Ordered by (track, position, stack_order) so the front end can group a stack
+     * stably (all wheels of one position together, top of the stack first).
+     *
+     * @return array<int, array{
+     *     id: string, player_id: int, color: string, track: string,
+     *     position: int, stack_order: int, left: float, top: float}>
+     */
+    public function getWheelsState(): array
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT wheel_id_str, player_id, color, track, position, stack_order, `left`, `top` " .
+            "FROM hippodrome_wheel ORDER BY track, position, stack_order"
+        );
+
+        // Coerce numeric fields to int/float (the DB returns strings) so the JSON
+        // sent to the front end carries real numbers, matching Hippodrome.
+        $state = [];
+        if (is_array($rows)) {
+            foreach ($rows as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $state[] = [
+                    'id'          => (string) $row['wheel_id_str'],
+                    'player_id'   => (int) $row['player_id'],
+                    'color'       => (string) $row['color'],
+                    'track'       => (string) $row['track'],
+                    'position'    => (int) $row['position'],
+                    'stack_order' => (int) $row['stack_order'],
+                    'left'        => (float) $row['left'],
+                    'top'         => (float) $row['top'],
                 ];
             }
         }
@@ -2336,6 +2444,11 @@ class Game extends \Bga\GameFramework\Table
         // Chariot step.
         $result["hippodrome"] = $this->getHippodromeState();
 
+        // The Hippodrome wheel state: the player race positions (one wheel per
+        // player per track, at position 0 at game start). Seed by setupWheels
+        // (rulebook setup step 10); moved live by the Race action (a later step).
+        $result["wheels"] = $this->getWheelsState();
+
         // TODO: ships and the Mosaic board (plus the per-turn action state) are
         // not modelled yet.
 
@@ -2433,6 +2546,10 @@ class Game extends \Bga\GameFramework\Table
         // Upcoming, 3 in the face-down stack; the other 4 return to the box).
         // Rulebook setup step 9.
         $this->setupHippodrome();
+
+        // Setup the Hippodrome wheel tokens (one wheel per player per track, at
+        // position 0, stacked by player id). Rulebook setup step 10.
+        $this->setupWheels();
 
         // Activate the first player (First Player Token holder) once everything
         // has been initialized and ready. The first player is the active player

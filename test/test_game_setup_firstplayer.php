@@ -105,11 +105,25 @@ namespace Bga\GameFramework {
         }
 
         // static::DbQuery — record the call (setupNewGame issues the player
-        // INSERT plus the forum_action / emperor_stack INSERTs from the private
-        // setup helpers; none of it is executed).
+        // INSERT plus the forum_action / emperor_stack / hippodrome_chariot /
+        // hippodrome_wheel INSERTs from the private setup helpers; none of it is
+        // executed).
         public static function DbQuery($sql)
         {
             self::$queries[] = (string)$sql;
+        }
+
+        // getCollectionFromDb — setupWheels reads the players from the player
+        // table to build the wheel set. The recording DbQuery does not apply the
+        // player INSERT (it is recorded only), so this returns an empty player
+        // table: setupWheels then builds zero wheels (its players x tracks guard
+        // is 0 === 0) and records an empty wheel INSERT. This test exercises the
+        // active-player selection, not the wheels, so the empty player table is
+        // fine here. (The dedicated wheel test, test_hippodrome_wheel.php, seeds
+        // the player table to exercise the wheel set.)
+        public function getCollectionFromDb($sql)
+        {
+            return [];
         }
 
         // Framework methods setupNewGame calls through $this, stubbed as no-ops /

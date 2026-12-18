@@ -295,3 +295,54 @@ CREATE TABLE IF NOT EXISTS `hippodrome_chariot` (
   PRIMARY KEY (`chariot_id`),
   UNIQUE KEY `uq_hippodrome_chariot_id_str` (`chariot_id_str`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;
+
+
+-- Hippodrome wheel tokens (the player race positions on the 3 tracks).
+--
+-- Each player has ONE wheel token per track (rulebook setup step 10: "Place 1
+-- Hippodrome Tracker from each player on the starting spaces of the 3 hippodrome
+-- tracks"). So a 4-player game has 12 wheels (4 players x 3 tracks); a 2-player
+-- game has 6. At game start every wheel is at position 0 (the starting space, the
+-- leftmost of the 8 positions per track), stacked one on another.
+--
+-- A player's standing on a track is a TRIPLE: (track, position, stack_order). The
+-- stack order matters: when a wheel lands on a position already holding another
+-- player's wheel it is placed ON TOP of theirs (rulebook p.12), and at the end of
+-- the round the Favored Chariot goes to the player furthest along the Favored
+-- Chariot track, "in case of a tie, the player on the BOTTOM of the stack is
+-- further ahead" (rulebook p.15). stack_order 0 is the TOP of the stack; the
+-- highest stack_order is the bottom (the tie-break winner).
+--
+-- The track geometry (8 X positions shared by all tracks, 3 track Y rows) and the
+-- initial wheel set (one per player per track at position 0, stacked by player id
+-- ascending) come from Bga\Games\NovaRoma\Hippodrome (single source of truth);
+-- this table only records the per-game state. The front end renders each wheel
+-- from this table (Game.js setupWheels): the slot (left/top, from
+-- Hippodrome::trackPosition) plus a small diagonal fan offset per stack_order, so
+-- the DOM always matches the backend representation (mirroring hippodrome_chariot).
+--
+-- Columns match Hippodrome::wheels() and the INSERT in Game::setupWheels():
+--   wheel_id_str : DOM id of the token, e.g. 'wheel-1-red'
+--   player_id    : the owning player id (the wheel is identified by player+track)
+--   color        : the player colour (hex, e.g. 800080; the FE resolves the
+--                  art img/<name>-wheel.png from it, like the player board)
+--   track        : red / blue / white (the track the wheel is on)
+--   position     : the position on the track (0-7, 0 = the starting space)
+--   stack_order  : the order in the stack at that position (0 = top; the highest
+--                  is the bottom = the Favored Chariot tie-break winner)
+--   left / top   : the % board coordinates of the SLOT (from Hippodrome,
+--                  trackPosition); the fan offset is applied on the front end
+CREATE TABLE IF NOT EXISTS `hippodrome_wheel` (
+  `wheel_id`     INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `wheel_id_str` VARCHAR(40) NOT NULL COMMENT 'DOM id, e.g. wheel-1-red',
+  `player_id`    INT UNSIGNED NOT NULL COMMENT 'the owning player id',
+  `color`        VARCHAR(8) NOT NULL COMMENT 'the player colour (hex, e.g. 800080)',
+  `track`        VARCHAR(8) NOT NULL COMMENT 'red / blue / white',
+  `position`     TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'position on the track (0-7)',
+  `stack_order`  TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'order in the stack (0 = top, highest = bottom = the Favored Chariot tie-break winner)',
+  `left`         FLOAT NOT NULL DEFAULT 0 COMMENT 'Slot X position, % of board (the fan offset is applied on the FE)',
+  `top`          FLOAT NOT NULL DEFAULT 0 COMMENT 'Slot Y position, % of board (the fan offset is applied on the FE)',
+  PRIMARY KEY (`wheel_id`),
+  UNIQUE KEY `uq_hippodrome_wheel_id_str` (`wheel_id_str`),
+  KEY `k_hippodrome_wheel_player_track` (`player_id`, `track`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;

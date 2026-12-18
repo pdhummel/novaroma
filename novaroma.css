@@ -1388,5 +1388,73 @@
     z-index: 7;
 }
 
+/* ===== Hippodrome wheels (the player race positions on the 3 tracks) =====
+ *
+ * A persistent board layer on the main board (#nr-board), like the chariots. The
+ * wheels come from the backend (gamedatas.wheels, seeded by Game::setupWheels —
+ * one per player per track at position 0 — then moved live by the Race action):
+ *   - .nr-wheel   one player wheel token (a player's race position on a track);
+ *                 the player colour NAME (purple / yellow / blue / pink, resolved
+ *                 from the player's hex via Game.playerBoardName) selects the
+ *                 token art (img/<name>-wheel.png) via [data-color];
+ *
+ * A player's standing on a track is the triple (track, position, stack order).
+ * The backend sends the SLOT (left/top, the track position, from
+ * Hippodrome::trackPosition); the front end (renderWheel) fans each wheel out by a
+ * small diagonal offset per stack order (STACK_STEP_X/Y in Game.js): wheel k is at
+ * (slot.left + k * STEP_X, slot.top - k * STEP_Y), so a stack of up to 4 wheels
+ * (every player at position 0 at game start) is fanned to the upper-right — the
+ * top of the stack (order 0) on the slot, the deeper wheels peeking out — so every
+ * wheel and its order are visible.
+ *
+ * LAYERING (z-index): set inline per wheel by renderWheel as WHEEL_Z_BASE -
+ * stack_order (the top of the stack, order 0, on top; each deeper wheel one
+ * lower). WHEEL_Z_BASE (15) sits above the board's other layers (the chariots at
+ * 5-7, the board at 1-10) and far below the hand-reveal popup (10000).
+ *
+ * POSITIONING: the backend sends the CENTER of the track position (left/top, % of
+ * the board), and this rule centres the element on it via transform:
+ * translate(-50%, -50%) (the wheel art is square, so background-size: contain keeps
+ * it centred). This differs from the action tiles / Emperor figure (whose left/top
+ * is the top-left corner); the wheels are centred because their board position is
+ * a printed point (a slot), not a grid cell corner.
+ *
+ * NOTE: the wheel size (WHEEL_SIZE %, mirrored here and as the WHEEL_SIZE const in
+ * Game.js), the fan step (STACK_STEP_X/Y in Game.js) and the track positions (set
+ * on the backend, Hippodrome::POSITION_X / TRACK_Y) are measured against the board
+ * art and may need fine-tuning.
+ */
+
+/* One player wheel token (a race position on a track). */
+.nr-wheel {
+    position: absolute;
+    width: 2.5%;
+    height: 2.5%;
+    /* Centre the wheel on its fanned slot point (left/top is the center). */
+    transform: translate(-50%, -50%);
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    pointer-events: auto;
+    cursor: default;
+    /* z-index is set inline by renderWheel (WHEEL_Z_BASE - stack_order). */
+}
+
+/* The token art is selected by the player colour name (like the Patrician
+ * [data-board] map): the JS sets data-color to the colour name (purple / yellow
+ * / blue / pink, resolved from the player's hex via playerBoardName), the file
+ * lives here so its URL resolves relative to this stylesheet. */
+.nr-wheel[data-color="purple"] { background-image: url('img/purple-wheel.png'); }
+.nr-wheel[data-color="yellow"] { background-image: url('img/yellow-wheel.png'); }
+.nr-wheel[data-color="blue"]   { background-image: url('img/blue-wheel.png'); }
+.nr-wheel[data-color="pink"]   { background-image: url('img/pink-wheel.png'); }
+
+/* Hover: a faint lift so the wheel reads as interactive (later), on top of the
+ * other wheels (above WHEEL_Z_BASE, below the popup). */
+.nr-wheel:hover {
+    filter: brightness(1.08);
+    z-index: 100;
+}
+
 
 

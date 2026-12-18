@@ -394,4 +394,195 @@ class Hippodrome
         $s = rtrim(rtrim(sprintf('%.4F', $v), '0'), '.');
         return $s === '' ? '0' : $s;
     }
+
+    // -------------------------------------------------------------------------
+    // The race tracks + the player wheel tokens (the Hippodrome's race area).
+    // -------------------------------------------------------------------------
+    //
+    // The Hippodrome's race area is three parallel tracks (red / blue / white —
+    // the same colours as the chariot tokens; a chariot of colour C races on
+    // track C, rulebook p.3-4). Each track has TRACK_POSITIONS (8) positions,
+    // numbered 0 (the starting space, left) to 7 (the finish, right).
+    //
+    // Each player places one wheel token of their colour (img/<color>-wheel.png,
+    // the player's colour name) on the starting space of every track at game
+    // start (rulebook setup step 10). During the Race action (p.12) a player
+    // advances their wheels power spaces (split across the tracks as they like);
+    // when a wheel lands on a position already holding another player's wheel it
+    // is placed ON TOP of theirs. A player's standing on a track is therefore a
+    // triple: (track, position, stack order) — and the stack order matters: at
+    // the end of the round, the Favored Chariot goes to the player furthest along
+    // the Favored Chariot track, and "in case of a tie, the player on the BOTTOM
+    // of the stack is further ahead" (p.15).
+    //
+    // This class owns the track geometry (the single source of truth for where a
+    // wheel is drawn, like the chariot positions) and the initial wheel set
+    // (one per player per track at position 0, stacked in a deterministic order).
+    // The front end (Game.js setupWheels) is a pure renderer: it applies the
+    // values produced here (the slot position) plus a small diagonal fan offset
+    // per stack order, so the rendered board can never diverge from this model.
+
+    /**
+     * The three race track colours (top to bottom on the board). A chariot of
+     * colour C races on track C, so these mirror the chariot COLORS. Kept as a
+     * separate constant (documented equal to COLORS) so the track geometry is
+     * self-contained; the test asserts they are in fact the same set/order.
+     *
+     * @var string[]
+     */
+    public const TRACK_COLORS = ['red', 'blue', 'white'];
+
+    /**
+     * The number of positions on each race track, numbered 0 (the starting
+     * space, left) to TRACK_POSITIONS - 1 (the finish, right). Rulebook p.12:
+     * the tracks have 8 positions.
+     */
+    public const TRACK_POSITIONS = 8;
+
+    /**
+     * The board Y position (% of the board) of each track, keyed by track colour
+     * (top to bottom on the board: red, blue, white). The three tracks are drawn
+     * as horizontal rows; the X positions (POSITION_X) are shared by all of them.
+     *
+     * Measured against img/NR_Main_board_assembly_TTS.jpg; may need fine-tuning
+     * against the final board art (like the chariot positions).
+     *
+     * @var array<string, float>
+     */
+    public const TRACK_Y = [
+        'red'   => 53.42,
+        'blue'  => 57.13,
+        'white' => 61.04,
+    ];
+
+    /**
+     * The board X position (% of the board) of each of the TRACK_POSITIONS (8)
+     * positions, left (index 0, the starting space) to right (index 7, the
+     * finish). Shared by all three tracks (the tracks are horizontal rows at the
+     * same X). Measured against the board art; may need fine-tuning.
+     *
+     * @var float[]
+     */
+    public const POSITION_X = [
+        10.69, 13.92, 17.24, 21.48, 24.80, 29.05, 32.32, 35.60,
+    ];
+
+    /**
+     * The board position (% of the board) of a wheel at the given track and
+     * position (0-7): the shared X (POSITION_X[position]) and the per-track Y
+     * (TRACK_Y[track]). This is the single source of truth for where a wheel is
+     * drawn; the per-wheel left/top sent to the front end come from here (see
+     * wheels / getWheelsState). The front end then applies a small diagonal fan
+     * offset per stack order on top of this slot position.
+     *
+     * @param string $track one of TRACK_COLORS (red / blue / white)
+     * @param int $position the position on the track (0-7)
+     * @return array{x: float, y: float} the % board coordinates of the slot
+     * @throws \InvalidArgumentException if the track is unknown or the position is
+     *   out of range (0 to TRACK_POSITIONS - 1)
+     */
+    public static function trackPosition(string $track, int $position): array
+    {
+        if (!isset(self::TRACK_Y[$track])) {
+            throw new \InvalidArgumentException(sprintf('Unknown track: %s', $track));
+        }
+        if ($position < 0 || $position >= self::TRACK_POSITIONS) {
+            throw new \InvalidArgumentException(sprintf('Position out of range: %d (0-%d)', $position, self::TRACK_POSITIONS - 1));
+        }
+        return [
+            'x' => (float) self::POSITION_X[$position],
+            'y' => (float) self::TRACK_Y[$track],
+        ];
+    }
+
+    /**
+     * Build the initial wheel tokens: one per player per track, all at position 0
+     * (the starting space). Rulebook setup step 10: "Place 1 Hippodrome Tracker
+     * from each player on the starting spaces of the 3 hippodrome tracks. Stack
+     * them in any order."
+     *
+     * A wheel is identified by (player, track); its DOM id is wheel-<player_id>-
+     * <track> (e.g. 'wheel-1-red'). The colour is the player's colour (the hex as
+     * stored in the player table); the front end resolves the token art
+     * (img/<name>-wheel.png) from it, via the same hex->name map as the player
+     * board / Patrician (Game.js playerBoardName), so the PHP only carries the
+     * raw colour here.
+     *
+     * The stack order within a track's starting position is "any order" per the
+     * rules; this deterministic default is player id ascending: the smallest id
+     * is order 0 (the TOP of the stack, the one the front end draws on top) and
+     * the largest id is at the bottom. The bottom of the stack is "further
+     * ahead" in a Favored Chariot tie (rulebook p.15), so the largest player id
+     * has the tie advantage at the start — an arbitrary but deterministic choice.
+     *
+     * It is a pure function (no DB): the caller (Game::setupWheels) reads the
+     * players and folds the result into the hippodrome_wheel INSERT. The order of
+     * $players is irrelevant (the stack order is by player id ascending).
+     *
+     * @param array<int, array{player_id: int, player_color: string}> $players the
+     *   players, each with a player_id and player_color (hex). Player id and
+     *   colour are coerced to int / string defensively (the DB returns strings).
+     * @return array<int, array{
+     *     id: string, player_id: int, color: string, track: string,
+     *     position: int, stack_order: int, left: float, top: float}>
+     *   one entry per (player, track), in track-then-player order
+     */
+    public static function wheels(array $players): array
+    {
+        // Sort by player id ascending so the stack order (and the emitted order)
+        // is deterministic regardless of the order the players are passed in.
+        $sorted = $players;
+        usort($sorted, static fn (array $a, array $b): int => (int) $a['player_id'] <=> (int) $b['player_id']);
+
+        $wheels = [];
+        foreach (self::TRACK_COLORS as $track) {
+            // The stack order is the sorted player index within the track (0 = top
+            // of the stack, increasing downward = the bottom). All tracks share the
+            // same player order, so player N has the same stack order on every track.
+            foreach ($sorted as $order => $p) {
+                $playerId = (int) $p['player_id'];
+                $pos = self::trackPosition($track, 0);
+                $wheels[] = [
+                    'id'          => 'wheel-' . $playerId . '-' . $track,
+                    'player_id'   => $playerId,
+                    'color'       => (string) $p['player_color'],
+                    'track'       => $track,
+                    'position'    => 0,
+                    'stack_order' => (int) $order,
+                    'left'        => (float) $pos['x'],
+                    'top'         => (float) $pos['y'],
+                ];
+            }
+        }
+        return $wheels;
+    }
+
+    /**
+     * Build the SQL VALUES list for the `hippodrome_wheel` table from a wheel set
+     * (wheels()): one tuple per wheel.
+     *
+     * Column order MUST match the INSERT in Game::setupWheels():
+     *   wheel_id_str, player_id, color, track, position, stack_order, left, top
+     *
+     * @param array<int, array{id: string, player_id: int, color: string, track: string, position: int, stack_order: int, left: float, top: float}> $wheels
+     * @return string e.g. "('wheel-1-red', 1, '800080', 'red', 0, 0, 10.69, 53.42),(...)"
+     */
+    public static function buildWheelInsertValues(array $wheels): string
+    {
+        $values = [];
+        foreach ($wheels as $w) {
+            $values[] = sprintf(
+                "('%s', %d, '%s', '%s', %d, %d, %s, %s)",
+                $w['id'],
+                (int) $w['player_id'],
+                (string) $w['color'],
+                (string) $w['track'],
+                (int) $w['position'],
+                (int) $w['stack_order'],
+                self::num((float) $w['left']),
+                self::num((float) $w['top']),
+            );
+        }
+        return implode(',', $values);
+    }
 }
