@@ -340,12 +340,22 @@ namespace {
     assert_eq(Hippodrome::STACK_POSITION, Hippodrome::chariotPosition(Hippodrome::LOCATION_AVAILABLE), 'chariotPosition(available) = STACK_POSITION', $failures, $checks);
     assert_eq(['x' => 0.0, 'y' => 0.0], Hippodrome::chariotPosition(Hippodrome::LOCATION_BOX), 'chariotPosition(box) = 0/0', $failures, $checks);
     assert_eq(['x' => 0.0, 'y' => 0.0], Hippodrome::chariotPosition('nonsense'), 'chariotPosition(unknown) = 0/0', $failures, $checks);
-    // The three positions are distinct (they are different printed spaces).
+    // Favored sits on the lower printed graphic, so it is distinct from the
+    // upcoming/stack (the upper graphic). The upcoming and stack share the SAME
+    // position by design (UPCOMING_POSITION === STACK_POSITION): the face-up
+    // Upcoming is drawn exactly on top of the face-down pile so it completely
+    // covers it.
     assert_true(
         Hippodrome::FAVORED_POSITION !== Hippodrome::UPCOMING_POSITION
-            && Hippodrome::FAVORED_POSITION !== Hippodrome::STACK_POSITION
-            && Hippodrome::UPCOMING_POSITION !== Hippodrome::STACK_POSITION,
-        'the favored / upcoming / stack positions are distinct',
+            && Hippodrome::FAVORED_POSITION !== Hippodrome::STACK_POSITION,
+        'the favored position is distinct from the upcoming / stack',
+        $failures,
+        $checks
+    );
+    assert_eq(
+        Hippodrome::UPCOMING_POSITION,
+        Hippodrome::STACK_POSITION,
+        'the upcoming position equals the stack position (the face-up Upcoming fully covers the face-down pile)',
         $failures,
         $checks
     );

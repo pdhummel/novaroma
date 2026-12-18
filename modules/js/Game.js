@@ -1329,6 +1329,12 @@ class ProduceAction extends ActionStateBase {
     }
 }
 
+// The size of a chariot token (and the face-down stack), in % of the board.
+// This MUST match the width/height of .nr-chariot / .nr-chariot-stack in
+// novaroma.css; it is used to place the stack's count badge at the pile's
+// top-right corner (see renderChariotStack).
+const CHARIOT_SIZE = 3.0;
+
 export class Game {
     /**
      * @param {Bga} bga
@@ -2662,20 +2668,27 @@ export class Game {
     // tiles and the Emperor figure: drawn once in setup() and (in a later step,
     // the Cleanup phase's Favored Chariot rotation) kept in sync live.
     //
-    // The 5 in-play chariot tokens come from the backend (gamedatas.hippodrome,
-    // seeded by setupHippodrome — the random 5 of 9 — then rotated by the Cleanup
-    // phase). Each carries its board position (left/top, the CENTER of the
-    // printed chariot space; the CSS centres the element on it via
+    // The board has TWO printed chariot graphics, stacked vertically (see
+    // Hippodrome::STACK_POSITION / FAVORED_POSITION). The 5 in-play chariot
+    // tokens come from the backend (gamedatas.hippodrome, seeded by
+    // setupHippodrome — the random 5 of 9 — then rotated by the Cleanup phase).
+    // Each carries its board position (left/top, the CENTER of the printed
+    // graphic; the CSS centres the element on it via
     // transform: translate(-50%, -50%)) and its colour (red / blue / white, which
     // selects the token art, img/<color>-chariot.png, in the CSS).
     //
-    //   - the Favored chariot (location = "favored") is drawn face up (its colour
-    //     visible) on the Favored Chariot space (9B);
-    //   - the Upcoming Favored chariot (location = "upcoming") is drawn face up on
-    //     the Upcoming space (the top of the stack, flipped up);
-    //   - the available chariots (location = "available", 3 at the start) are
-    //     drawn as a single face-down stack (img/chariot-back.png) with a count
-    //     badge at the stack space (9A).
+    //   - the FIRST (upper) graphic is the face-down STACK (9A): the available
+    //     chariots (location = "available", 3 at the start) are drawn as a single
+    //     face-down pile (img/chariot-back.png) with a count badge, and the
+    //     Upcoming Favored chariot (location = "upcoming") is drawn face up ON TOP
+    //     of that pile at the SAME position, so it completely covers the face-down
+    //     pile (only the count badge peeks at its top-right corner);
+    //   - the SECOND (lower) graphic is the Favored Chariot space (9B): the
+    //     Favored chariot (location = "favored") is drawn face up (its colour
+    //     visible) here.
+    //
+    // Both the Favored and the Upcoming chariots use the FRONT (coloured) image;
+    // only the face-down stack uses the back image (img/chariot-back.png).
     //
     // TODO (Race / Cleanup, a later step): move chariots onto the 3 tracks
     // (red / blue / white) as players race, and rotate Favored -> (awarded) /
@@ -2693,8 +2706,9 @@ export class Game {
         if (!board) {
             return;
         }
-        // Idempotent: clear any previously rendered chariot elements first.
-        board.querySelectorAll('.nr-chariot, .nr-chariot-stack').forEach((el) => el.remove());
+        // Idempotent: clear any previously rendered chariot elements first
+        // (the two face-up chariots, the face-down pile, and its count badge).
+        board.querySelectorAll('.nr-chariot, .nr-chariot-stack, .nr-chariot-stack-count').forEach((el) => el.remove());
 
         const chariots = (this.gamedatas && this.gamedatas.hippodrome) || [];
         if (chariots.length === 0) {
@@ -2705,7 +2719,11 @@ export class Game {
             return;
         }
 
-        // The Favored and Upcoming are each a single face-up chariot.
+        // The Favored chariot (9B, the lower graphic) and the Upcoming Favored
+        // chariot (9A, drawn on top of the pile) are each a single face-up
+        // chariot, drawn with the FRONT (coloured) image. The z-index in the CSS
+        // (.nr-chariot > .nr-chariot-stack) puts the upcoming chariot above the
+        // face-down pile it sits on, so DOM order does not matter here.
         const favored = chariots.find((c) => c.location === 'favored');
         if (favored) {
             this.renderChariot(favored, 'nr-hippodrome-favored');
@@ -2761,11 +2779,19 @@ export class Game {
 
     /**
      * Render the available (face-down) chariot tokens as a single face-down
-     * stack (img/chariot-back.png) at the stack space (9A), with a count badge
-     * (how many are in the stack). The stack is the "supply" for the subsequent
-     * rounds: each round the Upcoming becomes Favored and the top of the stack
-     * becomes the new Upcoming (Cleanup step 2), so the count drops one per round
-     * (3 at the start of the game).
+     * stack (img/chariot-back.png) at the stack space (9A, the UPPER graphic),
+     * with a count badge (how many are in the pile). The Upcoming Favored
+     * chariot is drawn on TOP of this pile by setupHippodrome (a separate
+     * face-up element at a higher z-index, at the SAME position, so it completely
+     * covers the pile). The stack is the "supply" for the subsequent rounds: each
+     * round the Upcoming becomes Favored and the top of the stack becomes the new
+     * Upcoming (Cleanup step 2), so the count drops one per round (3 at the start
+     * of the game).
+     *
+     * The count badge is a SEPARATE board-level element (not a child of the
+     * pile): it sits at the pile's top-right corner ABOVE the Upcoming Favored
+     * chariot (higher z-index), so it stays visible even though the upcoming
+     * chariot (drawn on top of the pile) would otherwise cover it.
      *
      * @param {HippodromeChariot[]} available the available tokens (stack order,
      *   0 = top), sorted by position
@@ -2776,7 +2802,11 @@ export class Game {
         if (!board) {
             return null;
         }
+        // Idempotent: remove the previously rendered pile AND its count badge
+        // (the badge is a separate board-level element now, not a child of the
+        // pile, so it must be cleared on its own).
         document.getElementById('nr-hippodrome-stack')?.remove();
+        document.getElementById('nr-hippodrome-stack-count')?.remove();
 
         const count = available.length;
         // All available tokens share the stack position; draw the pile at the
@@ -2785,22 +2815,30 @@ export class Game {
         const left = top ? top.left : 0;
         const topY = top ? top.top : 0;
 
+        // The face-down pile (img/chariot-back.png), centred on the stack space
+        // (the CSS centres the element on this center point).
         const el = document.createElement('div');
         el.id = 'nr-hippodrome-stack';
         el.className = 'nr-chariot-stack';
         el.dataset.count = String(count);
         el.title = `Chariot stack: ${count} ${count === 1 ? 'token' : 'tokens'} available`;
-        // The pile is centred on the stack position (like the face-up chariots).
         el.style.left = `${left}%`;
         el.style.top = `${topY}%`;
+        board.appendChild(el);
 
-        // The count badge (top-right corner, like the follower-deck count badge).
+        // The count badge (a separate board-level element): how many chariots are
+        // in the face-down pile. Placed at the pile's top-right corner — the pile
+        // centre plus half a token size (CHARIOT_SIZE) to the right and up — and
+        // centred there (the CSS translate(-50%, -50%)). Its z-index sits above
+        // the Upcoming Favored chariot, so it stays visible.
         const badge = document.createElement('span');
+        badge.id = 'nr-hippodrome-stack-count';
         badge.className = 'nr-chariot-stack-count';
         badge.textContent = String(count);
-        el.appendChild(badge);
+        badge.style.left = `${left + CHARIOT_SIZE / 2}%`;
+        badge.style.top = `${topY - CHARIOT_SIZE / 2}%`;
+        board.appendChild(badge);
 
-        board.appendChild(el);
         return el;
     }
 

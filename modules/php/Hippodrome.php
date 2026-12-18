@@ -150,41 +150,64 @@ class Hippodrome
     }
 
     // -------------------------------------------------------------------------
-    // Board positions (the fixed printed spaces of the Hippodrome).
+    // Board positions (the two printed chariot graphics of the Hippodrome).
     // -------------------------------------------------------------------------
     //
     // The board is a 1000x1000 unit square, so positions are % (0-100) of the
-    // board, measured from the printed chariot spaces (the Favored space 9B at
-    // the top of the Hippodrome, the stack 9A just below it, and the Upcoming
-    // space between them). These are the single source of truth for where the
-    // front end draws the tokens; the per-token `left`/`top` sent to the front
-    // end come from here (see chariotPosition / getHippodromeState).
+    // board. There are exactly TWO printed chariot graphics on the board, stacked
+    // vertically (measured against img/NR_Main_board_assembly_TTS.jpg):
+    //
+    //   - the FIRST (upper) graphic is the face-down STACK (9A): the available
+    //     chariots wait here as a face-down pile, and the Upcoming Favored
+    //     Chariot is shown face up ON TOP of this pile (it is the top of the
+    //     stack, flipped up — at the end of the round it becomes the Favored
+    //     Chariot). See STACK_POSITION / UPCOMING_POSITION.
+    //   - the SECOND (lower) graphic is the Favored Chariot space (9B): the
+    //     single face-up Favored Chariot sits here. See FAVORED_POSITION.
+    //
+    // These are the single source of truth for where the front end draws the
+    // tokens; the per-token `left`/`top` sent to the front end come from here
+    // (see chariotPosition / getHippodromeState). The front image (img/<color>-
+    // chariot.png) is used for both the Favored and the Upcoming chariot; only
+    // the face-down stack uses the back image (img/chariot-back.png).
     //
     // NOTE: these coordinates are measured against img/NR_Main_board_assembly_
     // TTS.jpg and may need fine-tuning against the final board art.
 
     /**
-     * The Favored Chariot space (9B), % of the board.
+     * The Favored Chariot space (9B), % of the board: the SECOND (lower) printed
+     * chariot graphic, below the stack. The single face-up Favored Chariot sits
+     * here (its colour visible, the front image). Nudged slightly to the right
+     * so it is centred on the printed chariot.
      *
      * @var array{x: float, y: float}
      */
-    public const FAVORED_POSITION = ['x' => 28.5, 'y' => 40.0];
+    public const FAVORED_POSITION = ['x' => 27.9, 'y' => 46.0];
 
     /**
-     * The Upcoming Favored Chariot space (between the Favored space and the
-     * stack), % of the board.
+     * The Upcoming Favored Chariot space, % of the board: the Upcoming is shown
+     * face up ON TOP of the face-down stack (9A). It sits at exactly the same
+     * position as the stack (UPCOMING_POSITION === STACK_POSITION by design), so
+     * the face-up Upcoming COMPLETELY covers the face-down pile beneath it (the
+     * front image, its colour visible; only the pile's count badge peeks at its
+     * top-right corner, at a higher z-index). It is the top of the stack, flipped
+     * up — at the end of the round it becomes the Favored Chariot.
      *
      * @var array{x: float, y: float}
      */
-    public const UPCOMING_POSITION = ['x' => 28.0, 'y' => 42.5];
+    public const UPCOMING_POSITION = ['x' => 27.9, 'y' => 40.0];
 
     /**
-     * The face-down stack (9A), % of the board. The available (face-down)
-     * chariots are shown as a face-down pile here.
+     * The face-down stack (9A), % of the board: the FIRST (upper) printed
+     * chariot graphic. The available (face-down) chariots are shown as a
+     * face-down pile here (the back image). The Upcoming Favored Chariot is drawn
+     * exactly on top of it at the same position (see UPCOMING_POSITION — equal by
+     * design), so the pile is fully hidden beneath the face-up Upcoming, with only
+     * its count badge peeking at the top-right corner.
      *
      * @var array{x: float, y: float}
      */
-    public const STACK_POSITION = ['x' => 28.0, 'y' => 45.5];
+    public const STACK_POSITION = ['x' => 27.9, 'y' => 40.0];
 
     /**
      * Board position of one of the three fixed chariot locations, by location

@@ -9,16 +9,16 @@
     "game_name": "Nova Roma",
 
     // Game publisher (use empty string if there is no publisher)
-    "publisher": "My Publishing Company",
+    "publisher": "Half-a-Kingdom Games",
 
     // Url of game publisher website
     "publisher_website": "http://www.mypublishingcompany.com/",
 
     // Board Game Geek ID of the publisher
-    "publisher_bgg_id": 0,
+    "publisher_bgg_id": 49142,
 
     // Board game geek ID of the game
-    "bgg_id": 0,
+    "bgg_id": 370789,
 
     // Players configuration that can be played (ex: 1 to 4 players)
     "players": [1, 2, 3, 4],

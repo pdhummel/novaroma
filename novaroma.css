@@ -1282,14 +1282,26 @@
 /* ============ Hippodrome (the chariot-race area, above the Follower area) ====
  *
  * A persistent board layer on the main board (#nr-board), like the action tiles
- * and the Emperor figure. The 5 in-play chariot tokens come from the backend
- * (gamedatas.hippodrome, seeded by Game::setupHippodrome / Hippodrome, then
- * rotated by the Cleanup phase):
+ * and the Emperor figure. The board has TWO printed chariot graphics (see
+ * Hippodrome::STACK_POSITION / FAVORED_POSITION). The 5 in-play chariot tokens
+ * come from the backend (gamedatas.hippodrome, seeded by Game::setupHippodrome /
+ * Hippodrome, then rotated by the Cleanup phase):
  *   - .nr-chariot       a face-up chariot token (the Favored or the Upcoming
  *                       Favored Chariot); the colour (red / blue / white) selects
  *                       the token art (img/<color>-chariot.png) via [data-color];
- *   - .nr-chariot-stack the face-down stack (9A) of the available chariots (a
- *                       single img/chariot-back.png) with a count badge.
+ *                       both use the FRONT (coloured) image;
+ *   - .nr-chariot-stack the face-down stack (9A, the UPPER graphic) of the
+ *                       available chariots (a single img/chariot-back.png); the
+ *                       Upcoming Favored chariot (a .nr-chariot) is drawn on top
+ *                       of this pile at the SAME position, so it completely
+ *                       covers it (only the count badge peeks at the corner);
+ *   - .nr-chariot-stack-count the pile's count badge, a separate board-level
+ *                       element at the pile's top-right corner, above the
+ *                       upcoming chariot (z-index 7 > the chariots' 5).
+ *
+ * LAYERING (z-index): .nr-chariot (5) > .nr-chariot-stack (4), so the upcoming
+ * chariot sits on top of the face-down pile; .nr-chariot-stack-count (7) sits
+ * above both so the count stays visible.
  *
  * POSITIONING: the backend sends the CENTER of the printed chariot space
  * (left/top, % of the board), and these rules centre the element on it via
@@ -1299,10 +1311,11 @@
  * chariots are centred because their board position is a printed point, not a
  * grid cell corner.
  *
- * NOTE: the chariot size (CHARIOT_SIZE %) and the three board positions (Favored
- * / Upcoming / stack, set on the backend, Hippodrome::FAVORED_POSITION /
- * UPCOMING_POSITION / STACK_POSITION) are measured against the board art and may
- * need fine-tuning.
+ * NOTE: the chariot size (CHARIOT_SIZE %, mirrored as .nr-chariot /
+ * .nr-chariot-stack width/height here and as the CHARIOT_SIZE const in Game.js)
+ * and the board positions (Favored / Upcoming / stack, set on the backend,
+ * Hippodrome::FAVORED_POSITION / UPCOMING_POSITION / STACK_POSITION) are measured
+ * against the board art and may need fine-tuning.
  */
 
 /* The face-up chariot token (the Favored or Upcoming Favored Chariot). */
@@ -1333,9 +1346,10 @@
     z-index: 6;
 }
 
-/* The face-down stack (9A) of the available chariots: a single
- * img/chariot-back.png, centred on the stack position (like a face-up chariot),
- * with a count badge (how many chariots are in the stack, 3 at the start). */
+/* The face-down stack (9A, the UPPER chariot graphic) of the available chariots:
+ * a single img/chariot-back.png, centred on the stack position (like a face-up
+ * chariot). The Upcoming Favored chariot (a .nr-chariot, higher z-index) is
+ * drawn on top of this pile, and the count badge (below) sits above both. */
 .nr-chariot-stack {
     position: absolute;
     width: 3.0%;
@@ -1350,12 +1364,15 @@
     z-index: 4;
 }
 
-/* The stack count badge (top-right corner, like the follower-deck count badge):
- * how many chariots are in the face-down stack (the supply for the later rounds). */
+/* The stack count badge (how many chariots are in the face-down pile, the supply
+ * for the later rounds). A SEPARATE board-level element (not a child of the
+ * pile): the JS sets left/top to the pile's top-right corner (pile centre plus
+ * half a token size, CHARIOT_SIZE) and translate(-50%, -50%) centres it there.
+ * Its z-index sits ABOVE the Upcoming Favored chariot (7 > the chariots' 5) so
+ * it stays visible even though the upcoming chariot is drawn on top of the pile. */
 .nr-chariot-stack-count {
     position: absolute;
-    top: 3px;
-    right: 3px;
+    transform: translate(-50%, -50%);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1368,6 +1385,7 @@
     color: #fff;
     font: 700 11px/1 system-ui, sans-serif;
     pointer-events: none;
+    z-index: 7;
 }
 
 
