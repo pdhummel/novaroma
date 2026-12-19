@@ -1550,4 +1550,99 @@
 }
 
 
+/* ===== Hippodrome — the unclaimed Achievement-token stacks (per-player supply) =
+ *
+ * A persistent board layer on the main board (#nr-board), like the chariots
+ * (.nr-chariot) and the wheels (.nr-wheel). The stacks come from the backend
+ * (gamedatas.unclaimedAchievements, from the player table's `player_achievements`,
+ * projected by Game::getUnclaimedAchievementsState): one entry per player, each
+ * the player's unclaimed count (the total 7 minus the player-board `player_
+ * achievements`, floored at 0 — 3 at setup, 0 once all 7 are claimed) at its board
+ * slot (left/top, the Nth player by id ascending takes the Nth slot, the X aligned
+ * with the Nth track position, the Y a dedicated row just above the tracks). The
+ * front end (Game.js setupUnclaimedAchievements / renderUnclaimedAchievement) draws
+ * a stack ONLY for a positive count (a 0-count stack is omitted — see the JS).
+ *   - .nr-unclaimed-achievement      one player's unclaimed stack: the player's
+ *                                    coloured token (img/<name>-achievement-
+ *                                    token.png, the same art as the player-board
+ *                                    achievement token) with the count badge inside.
+ *   - .nr-unclaimed-achievement-count the count badge (the unclaimed count), a
+ *                                    child of the token, centred in the token
+ *                                    (the art is a circular wreath with a dark
+ *                                    centre, like the player-board achievement
+ *                                    token's badge).
+ *
+ * LAYERING (z-index): 6 — above the chariots (5) and the board (1-10), below the
+ * wheels (15). The stacks sit in a band above the tracks and left of the favored
+ * chariot (see Hippodrome::UNCLAIMED_ACHIEVEMENT_Y / unclaimedAchievementPosition),
+ * so they do not overlap the chariots or the wheels; the z-index only needs to sit
+ * above the board art.
+ *
+ * POSITIONING: the backend sends the CENTER of the slot (left/top, % of the
+ * board), and this rule centres the token on it via transform: translate(-50%,
+ * -50%) (the token art is square, so background-size: contain keeps it centred) —
+ * like the chariots / wheels, which are centred on a printed point rather than
+ * placed at a corner.
+ *
+ * NOTE: the token size (UNCLAIMED_ACHIEVEMENT_SIZE %, set INLINE by
+ * renderUnclaimedAchievement; this rule is only a fallback) and the slot positions
+ * (set on the backend, Hippodrome::UNCLAIMED_ACHIEVEMENT_Y + POSITION_X) are
+ * measured against the board art and may need fine-tuning.
+ */
+
+/* One player's unclaimed-Achievement stack (the player's coloured token). */
+.nr-unclaimed-achievement {
+    position: absolute;
+    /* Fallback size for the token. renderUnclaimedAchievement sets the width/
+     * height INLINE (UNCLAIMED_ACHIEVEMENT_SIZE in Game.js); this is only used if
+     * the inline value is absent. Must equal UNCLAIMED_ACHIEVEMENT_SIZE. */
+    width: 2.6%;
+    height: 2.6%;
+    /* Centre the token on its slot (left/top is the center). */
+    transform: translate(-50%, -50%);
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    pointer-events: auto;
+    cursor: default;
+    z-index: 6;
+    filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55));
+}
+
+/* The token art is selected by the player colour name (like the Patrician
+ * [data-board] map / the player-board achievement token): the JS sets data-board
+ * to the colour name (purple / yellow / blue / pink, resolved from the player's
+ * hex via playerBoardName), the file lives here so its URL resolves relative to
+ * this stylesheet. */
+.nr-unclaimed-achievement[data-board="purple"] { background-image: url('img/purple-achievement-token.png'); }
+.nr-unclaimed-achievement[data-board="yellow"] { background-image: url('img/yellow-achievement-token.png'); }
+.nr-unclaimed-achievement[data-board="blue"]   { background-image: url('img/blue-achievement-token.png'); }
+.nr-unclaimed-achievement[data-board="pink"]   { background-image: url('img/pink-achievement-token.png'); }
+
+/* The count badge (the unclaimed count, drawn inside the token). As with the
+ * coin / artisan / player-board-achievement count badges it is a FIXED px value
+ * (not cqw) so it does not balloon on the wide self board; it matches the size it
+ * has on the compact other-players board. Centred in the token (the art is a
+ * circular wreath with a dark centre, so the number reads in the middle).
+ * pointer-events: none so it never steals the token's hover. */
+.nr-unclaimed-achievement-count {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    background: rgba(26, 22, 34, 0.85);
+    box-shadow: 0 0 0 0.4px rgba(255, 255, 255, 0.85), 0 0.4px 0.9px rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font: 700 12px/1 system-ui, sans-serif;
+    text-shadow: 0 0.24px 0.36px rgba(0, 0, 0, 0.7);
+    pointer-events: none;
+}
+
+
 

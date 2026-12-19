@@ -585,4 +585,119 @@ class Hippodrome
         }
         return implode(',', $values);
     }
+
+    // -------------------------------------------------------------------------
+    // Unclaimed Achievement tokens (the per-player supply in the Hippodrome).
+    // -------------------------------------------------------------------------
+    //
+    // Each player colour has ACHIEVEMENT_TOKENS_TOTAL (7) Achievement tokens. At
+    // setup STARTING_ACHIEVEMENTS (4, Game::STARTING_ACHIEVEMENTS) are placed on
+    // the player's board (tracked there as `player_achievements`) and the other
+    // 3 are UNCLAIMED, stored in the Hippodrome area of the board (rulebook
+    // setup). As a player earns/claims more (via the Race, up to the max of 7),
+    // the player-board count rises and the unclaimed supply here shrinks, so the
+    // unclaimed count is the simple difference:
+    //
+    //     unclaimed = max(0, ACHIEVEMENT_TOKENS_TOTAL - player_achievements)
+    //
+    // (3 at setup, 0 once all 7 are claimed). The front end draws one stack per
+    // player WITH a positive unclaimed count (a stack of count 0 is omitted — see
+    // Game::getUnclaimedAchievementsState / Game.js setupUnclaimedAchievements),
+    // each as the player's coloured token (img/<name>-achievement-token.png) with
+    // the unclaimed count as a number badge.
+    //
+    // The stacks sit in a single horizontal row in the Hippodrome: above the race
+    // tracks, to the left of the Favored Chariot, and below the Race Action
+    // printed on the board. The Nth player (by player id ascending, like the
+    // wheels) gets the Nth slot; the slot's X reuses POSITION_X[N] so the row
+    // lines up directly above the first N track positions, and the Y is the
+    // dedicated UNCLAIMED_ACHIEVEMENT_Y (independently tunable). These positions
+    // are measured against the board art and may need fine-tuning (like the
+    // chariot / wheel positions).
+    //
+    // This class owns the token count (ACHIEVEMENT_TOKENS_TOTAL), the per-player
+    // slot geometry (UNCLAIMED_ACHIEVEMENT_Y + POSITION_X) and the unclaimed
+    // computation (unclaimedAchievements / unclaimedAchievementPosition); the
+    // front end (Game.js setupUnclaimedAchievements) is a pure renderer of the
+    // values produced here, so the rendered board can never diverge from this
+    // model.
+
+    /**
+     * The total number of Achievement tokens each player colour has (7): the
+     * STARTING_ACHIEVEMENTS (4) placed on the player's board at setup plus the
+     * 3 that start UNCLAIMED in the Hippodrome. The unclaimed count (see
+     * unclaimedAchievements) is this total minus the player's claimed tokens
+     * (`player_achievements`).
+     */
+    public const ACHIEVEMENT_TOKENS_TOTAL = 7;
+
+    /**
+     * The number of unclaimed-Achievement stacks (one per player). It is the
+     * maximum number of players (the game supports 1-4), so the Nth player (by
+     * player id ascending) gets the Nth slot (0-based); a 2-player game uses
+     * slots 0-1, a 4-player game all 4. The slot's X reuses POSITION_X[N] (the
+     * first N track positions, so the row lines up above the tracks).
+     */
+    public const ACHIEVEMENT_STACK_SLOTS = 4;
+
+    /**
+     * The board Y position (% of the board) of the unclaimed-Achievement stack
+     * row: a single horizontal row in the Hippodrome, above the race tracks
+     * (the red track, TRACK_Y['red'] = 53.42) and below the chariots / the Race
+     * Action. Measured against the board art; may need fine-tuning. The slot's
+     * X comes from POSITION_X (see unclaimedAchievementPosition).
+     */
+    public const UNCLAIMED_ACHIEVEMENT_Y = 49.0;
+
+    /**
+     * The number of UNCLAIMED Achievement tokens a player still holds in the
+     * Hippodrome, given how many they have claimed (on their board,
+     * `player_achievements`): the total minus the claimed, floored at 0 (a
+     * player who has claimed all 7 has none left unclaimed). This is the count
+     * drawn as the stack's number badge (and, when > 0, the reason a stack is
+     * drawn at all).
+     *
+     * @param int $claimed the tokens claimed (0..ACHIEVEMENT_TOKENS_TOTAL); a
+     *   value over the total yields 0 unclaimed, a negative value is treated as
+     *   0 claimed (so all tokens are unclaimed)
+     * @return int the unclaimed count, 0..ACHIEVEMENT_TOKENS_TOTAL
+     */
+    public static function unclaimedAchievements(int $claimed): int
+    {
+        // Clamp the result to [0, ACHIEVEMENT_TOKENS_TOTAL]: a claimed over the
+        // total yields 0 unclaimed (all claimed), and a negative claimed is
+        // treated as 0 claimed (so all tokens are unclaimed, never more than the
+        // total). Both are floored at the total / at 0.
+        $claimed = max(0, $claimed);
+        return max(0, self::ACHIEVEMENT_TOKENS_TOTAL - $claimed);
+    }
+
+    /**
+     * The board position (% of the board) of the unclaimed-Achievement stack for
+     * the Nth player (0-based, by player id ascending, like the wheels): the Nth
+     * slot in the single horizontal row. The X reuses POSITION_X[N] (so the row
+     * lines up directly above the first N track positions) and the Y is the
+     * dedicated UNCLAIMED_ACHIEVEMENT_Y.
+     *
+     * @param int $playerIndex the 0-based player index (0..ACHIEVEMENT_STACK_SLOTS-1)
+     * @return array{x: float, y: float} the % board coordinates of the slot
+     * @throws \InvalidArgumentException if $playerIndex is out of range
+     *   (0..ACHIEVEMENT_STACK_SLOTS-1)
+     */
+    public static function unclaimedAchievementPosition(int $playerIndex): array
+    {
+        if ($playerIndex < 0 || $playerIndex >= self::ACHIEVEMENT_STACK_SLOTS) {
+            throw new \InvalidArgumentException(
+                sprintf(
+                    'Achievement stack index out of range: %d (0-%d)',
+                    $playerIndex,
+                    self::ACHIEVEMENT_STACK_SLOTS - 1
+                )
+            );
+        }
+        return [
+            'x' => (float) self::POSITION_X[$playerIndex],
+            'y' => (float) self::UNCLAIMED_ACHIEVEMENT_Y,
+        ];
+    }
 }

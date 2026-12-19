@@ -712,6 +712,72 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
+     * Get the unclaimed-Achievement-token state for the front end: one entry per
+     * player, projected from the player table.
+     *
+     * Each player colour has Hippodrome::ACHIEVEMENT_TOKENS_TOTAL (7) Achievement
+     * tokens: STARTING_ACHIEVEMENTS (4) start on the player's board (tracked as
+     * `player_achievements`) and the rest are UNCLAIMED, stored in the Hippodrome
+     * area (rulebook setup). A player's unclaimed count is the total minus their
+     * claimed (held) tokens, floored at 0 (Hippodrome::unclaimedAchievements) —
+     * 3 at setup, 0 once all 7 are claimed.
+     *
+     * Every player is returned (the projection is complete, like getWheelsState;
+     * the "display only when > 0" rule is a front-end concern — Game.js
+     * setupUnclaimedAchievements renders a stack only for a positive count). The
+     * Nth player (by id ascending, like the wheels) takes the Nth unclaimed-stack
+     * slot (Hippodrome::unclaimedAchievementPosition), and this slot is the
+     * player's index in the FULL ascending list — so a player keeps their slot
+     * even when their count drops to 0 and their stack disappears.
+     *
+     * Each entry carries the DOM id (nr-unclaimed-achievement-<player_id>), the
+     * owning player id, the player colour (hex, as stored; the FE resolves the
+     * token art img/<name>-achievement-token.png from it, like the player board
+     * / wheels), the unclaimed count (the number badge, may be 0), and the board
+     * % coordinates (left/top, from Hippodrome::unclaimedAchievementPosition, the
+     * single source of truth for the slot geometry).
+     *
+     * @return array<int, array{
+     *     id: string, player_id: int, color: string, count: int,
+     *     left: float, top: float}>
+     */
+    public function getUnclaimedAchievementsState(): array
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT `player_id`, `player_color`, `player_achievements` " .
+            "FROM `player` ORDER BY `player_id`"
+        );
+
+        // The Nth player (by id ascending) takes the Nth unclaimed-stack slot
+        // (0-based); the slot is the index in the FULL list, independent of the
+        // count, so a player's slot is stable as their count changes.
+        $state = [];
+        $slot = 0;
+        if (is_array($rows)) {
+            foreach ($rows as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $pid = (int) $row['player_id'];
+                $pos = Hippodrome::unclaimedAchievementPosition($slot);
+                $slot++;
+                $state[] = [
+                    'id'        => 'nr-unclaimed-achievement-' . $pid,
+                    'player_id' => $pid,
+                    'color'     => (string) $row['player_color'],
+                    'count'     => Hippodrome::unclaimedAchievements(
+                        (int) ($row['player_achievements'] ?? 0)
+                    ),
+                    'left'      => (float) $pos['x'],
+                    'top'       => (float) $pos['y'],
+                ];
+            }
+        }
+
+        return $state;
+    }
+
+    /**
      * Your global variables labels:
      *
      * Here, you can assign labels to global variables you are using for this game. You can use any number of global
@@ -2448,6 +2514,15 @@ class Game extends \Bga\GameFramework\Table
         // player per track, at position 0 at game start). Seed by setupWheels
         // (rulebook setup step 10); moved live by the Race action (a later step).
         $result["wheels"] = $this->getWheelsState();
+
+        // The Hippodrome unclaimed-Achievement stacks: one per player (one entry
+        // per player, like the wheels), each the player's unclaimed count (the
+        // total 7 minus the player-board `player_achievements`, floored at 0 — 3
+        // at setup, 0 once all 7 are claimed) at its board slot (the Nth player by
+        // id ascending takes the Nth slot). The front end (Game.js
+        // setupUnclaimedAchievements) draws a stack only for a positive count.
+        // See getUnclaimedAchievementsState.
+        $result["unclaimedAchievements"] = $this->getUnclaimedAchievementsState();
 
         // TODO: ships and the Mosaic board (plus the per-turn action state) are
         // not modelled yet.

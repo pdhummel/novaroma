@@ -199,6 +199,32 @@
  *                               on this; the CSS centres it via translate(-50%,-50%))
  */
 /**
+ * One player's UNCLAIMED Achievement-token stack in the Hippodrome (a per-player
+ * supply) as produced by the backend (Game::getUnclaimedAchievementsState, from
+ * the player table's `player_achievements`). Each player colour has
+ * Hippodrome::ACHIEVEMENT_TOKENS_TOTAL (7) Achievement tokens: STARTING_ACHIEVEMENTS
+ * (4) start on the player's board and the rest are unclaimed here. The unclaimed
+ * count is the total minus the player's claimed tokens (floored at 0 — 3 at
+ * setup, 0 once all 7 are claimed). The front end draws a stack only for a
+ * POSITIVE count (a 0-count stack is omitted), as the player's coloured token
+ * (img/<name>-achievement-token.png, resolved from the hex via playerBoardName)
+ * with the count as a number badge inside it.
+ *
+ * @typedef {Object} UnclaimedAchievement
+ * @property {string} id        DOM id, e.g. "nr-unclaimed-achievement-1"
+ * @property {number} player_id the owning player id (the Nth player by id ascending
+ *                              takes the Nth slot, like the wheels)
+ * @property {string} color     the player colour (hex, e.g. "800080"; selects the
+ *                              token art img/<name>-achievement-token.png via the
+ *                              playerBoardName hex->name map)
+ * @property {number} count     the unclaimed count (the number badge, 0..7; a stack
+ *                              is drawn only when this is > 0)
+ * @property {number} left      slot X position, % of board (the token is drawn on
+ *                              this; the CSS centres it via translate(-50%,-50%))
+ * @property {number} top       slot Y position, % of board (the token is drawn on
+ *                              this; the CSS centres it via translate(-50%,-50%))
+ */
+/**
  * @typedef {Gamedatas<NovaRomaPlayer> & {
  *   me: number,
  *   forumActionPlacement: ForumActionPlacement[],
@@ -208,7 +234,8 @@
  *   estateGrids: { [playerId: number]: EstateGridCell[] },
  *   followerDeck: FollowerDeckCard[],
  *   hippodrome: HippodromeChariot[],
- *   wheels: HippodromeWheel[]
+ *   wheels: HippodromeWheel[],
+ *   unclaimedAchievements: UnclaimedAchievement[]
  * }} NovaRomaGamedatas
  */
 /**
@@ -1380,6 +1407,14 @@ const WHEEL_SIZE = 2.5;
 // .nr-wheel-stack-popup in novaroma.css).
 const WHEEL_Z_BASE = 15;
 
+// The size of an unclaimed-Achievement-token stack (one per player, the player's
+// unclaimed supply in the Hippodrome), in % of the board. Only the stack is a
+// visible board token (with the unclaimed count as a number badge inside it, like
+// the player-board achievement token); this MUST match the width/height of
+// .nr-unclaimed-achievement in novaroma.css (which is only a fallback — render
+// UnclaimedAchievement sets it inline).
+const UNCLAIMED_ACHIEVEMENT_SIZE = 2.6;
+
 export class Game {
     /**
      * @param {Bga} bga
@@ -1539,6 +1574,16 @@ export class Game {
         // wheels, seeded by setupWheels — one per player per track — then moved
         // live by the Race action).
         this.setupWheels();
+
+        // Set up the Hippodrome unclaimed-Achievement stacks (one per player with
+        // a positive unclaimed count): each is the player's coloured token at its
+        // board slot (the Nth player by id ascending takes the Nth slot), with the
+        // unclaimed count as a number badge. A persistent board layer, like the
+        // chariots and the wheels. The stacks come from the backend
+        // (gamedatas.unclaimedAchievements, from the player table's
+        // `player_achievements` — 3 unclaimed at setup, 0 once all 7 are claimed);
+        // a stack with a 0 count is not drawn.
+        this.setupUnclaimedAchievements();
 
         // Setup game notifications to handle (see "setupNotifications" method below)
         this.setupNotifications();
@@ -3072,7 +3117,148 @@ export class Game {
     }
 
     ///////////////////////////////////////////////////
-    //// Utility methods
+    //// Hippodrome — the unclaimed Achievement-token stacks (the per-player
+    //// supply in the Hippodrome area).
+    //
+    // A persistent board layer on the main board (#nr-board), like the chariots
+    // (setupHippodrome) and the wheels (setupWheels): drawn once in setup() and,
+    // later, kept in sync live by a notification when a player's achievement
+    // count changes (a later step — the Race awards / the Mosaic spends them).
+    //
+    // Each player colour has ACHIEVEMENT_TOKENS_TOTAL (7) Achievement tokens
+    // (Hippodrome): STARTING_ACHIEVEMENTS (4) start on the player's board and the
+    // rest are UNCLAIMED here. The unclaimed count is the total minus the
+    // player's claimed tokens (floored at 0 — 3 at setup, 0 once all 7 are
+    // claimed); the backend (getUnclaimedAchievementsState) sends one entry per
+    // player with the count and the board slot (left/top, the Nth player by id
+    // ascending takes the Nth slot). This layer draws a stack ONLY for a positive
+    // count: a player with 0 unclaimed (all 7 claimed) has no stack, and a stack
+    // of count 0 is omitted (per the task: "If a player has >0 unclaimed
+    // tokens, display the image ... with a number").
+    //
+    // Each stack is the player's coloured token (img/<name>-achievement-token.png,
+    // selected by the colour name via playerBoardName — the same map as the player
+    // board / wheels), with the unclaimed count as a number badge drawn inside the
+    // token (the token art is a circular laurel wreath with a dark centre, so the
+    // badge sits in the middle, like the player-board achievement token).
+    //
+    // Idempotent: the previously rendered stack elements are removed first, so a
+    // setup re-run (or a later count-change notification) does not leave a stale
+    // element behind. Mirrors setupHippodrome / setupWheels.
+
+    /**
+     * Set up the Hippodrome unclaimed-Achievement stacks on the main board, from
+     * gamedatas.unclaimedAchievements. A stack is drawn only for a positive
+     * unclaimed count (a 0-count stack is omitted); the Nth player (by id
+     * ascending) sits in the Nth slot (the backend already assigns left/top).
+     * Idempotent: the previously rendered stack elements are cleared first.
+     */
+    setupUnclaimedAchievements() {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return;
+        }
+        // Idempotent: clear any previously rendered stack elements first (the
+        // token AND its count badge — the badge is a child of the token, so
+        // removing the token removes it too).
+        board.querySelectorAll('.nr-unclaimed-achievement').forEach((el) => el.remove());
+
+        const stacks = (this.gamedatas && this.gamedatas.unclaimedAchievements) || [];
+        if (stacks.length === 0) {
+            // No stacks yet (e.g. the player table has not been created for this
+            // table). Log so it is visible during development; the rest of the
+            // board still renders.
+            console.warn('setupUnclaimedAchievements: no unclaimedAchievements in gamedatas; Hippodrome achievement stacks left empty.');
+            return;
+        }
+
+        // Render one stack per player with a positive unclaimed count (a 0-count
+        // stack is omitted — see renderUnclaimedAchievement).
+        for (const stack of stacks) {
+            this.renderUnclaimedAchievement(stack);
+        }
+    }
+
+    /**
+     * Render one player's unclaimed-Achievement stack at its board slot, with the
+     * unclaimed count as a number badge inside the token. A stack with a count of
+     * 0 (or less) is NOT drawn (the task shows a stack only when the count is
+     * > 0); it removes any stale element with this id and returns. left/top is the
+     * CENTER of the slot (from the backend); the CSS centres the token on it
+     * (transform: translate(-50%, -50%)) and selects the art by the colour name
+     * (data-board -> img/<name>-achievement-token.png; the player's hex colour is
+     * resolved to its name via playerBoardName, the same map as the player board
+     * / wheels).
+     *
+     * @param {UnclaimedAchievement} stack the player's unclaimed stack to render
+     * @returns {HTMLElement|null} the stack element (null if the board is absent or
+     *   the count is not positive)
+     */
+    renderUnclaimedAchievement(stack) {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return null;
+        }
+
+        // The unclaimed count (the number badge). A stack is drawn ONLY for a
+        // positive count (the task: "If a player has >0 unclaimed tokens, display
+        // the image ... with a number"); a 0-count stack is omitted. Remove any
+        // stale element with this id first (idempotent) and return.
+        const count = Number(stack.count) || 0;
+        if (count <= 0) {
+            document.getElementById(stack.id)?.remove();
+            return null;
+        }
+
+        // Idempotent: remove any previously rendered element with this id.
+        document.getElementById(stack.id)?.remove();
+
+        // The player colour NAME (from the hex), used both for the art (the CSS
+        // [data-board] map) and the hover text — like the player-board
+        // achievement token / the wheels.
+        const colorName = Game.playerBoardName(stack.color);
+
+        // Round to 2 decimals so the DOM carries clean values (left/top can be
+        // floats from the backend).
+        const round2 = (x) => Math.round(x * 100) / 100;
+        const left = round2(Number(stack.left));
+        const topY = round2(Number(stack.top));
+
+        const el = document.createElement('div');
+        el.id = stack.id;
+        el.className = 'nr-unclaimed-achievement';
+        el.dataset.playerId = String(stack.player_id);
+        // data-board (NOT data-color): the CSS [data-board="..."] map (the same art
+        // and the same attribute as the player-board achievement token) selects the
+        // token art; setting data-color would leave no background-image (only the
+        // badge + hover text would show).
+        el.dataset.board = colorName;
+        el.dataset.count = String(count);
+        // The size is set inline (UNCLAIMED_ACHIEVEMENT_SIZE); the .nr-unclaimed-
+        // achievement width/height in CSS is only a fallback.
+        el.style.width = `${UNCLAIMED_ACHIEVEMENT_SIZE}%`;
+        el.style.height = `${UNCLAIMED_ACHIEVEMENT_SIZE}%`;
+        el.title = `${count} ${count === 1 ? 'unclaimed Achievement token' : 'unclaimed Achievement tokens'} (${colorName})`;
+
+        // Position on the slot (the CSS centres the element on this center point
+        // via transform: translate(-50%, -50%)).
+        el.style.left = `${left}%`;
+        el.style.top = `${topY}%`;
+
+        // The count badge (the unclaimed count, drawn inside the token — the
+        // token art is a circular wreath with a dark centre, so the badge sits in
+        // the middle, like the player-board achievement token). A child of the
+        // token; pointer-events: none in CSS so it never steals the token's hover.
+        const badge = document.createElement('span');
+        badge.className = 'nr-unclaimed-achievement-count';
+        badge.textContent = String(count);
+        el.appendChild(badge);
+
+        board.appendChild(el);
+        return el;
+    }
+
+
     
     /*
     
