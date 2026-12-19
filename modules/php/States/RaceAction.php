@@ -55,15 +55,19 @@ use Bga\Games\NovaRoma\Hippodrome;
  *   - "resourcesChanged" (an Artisan-spend: the player's fresh board row, so the
  *     board redraws the spent Artisan) with a log message naming the player;
  *   - "raceChanged" (every sub-action: the fresh gates — power / stepsRemaining /
- *     artisans / subactionTaken, like the Trade action's "tradeChanged") so the
- *     status-bar advance buttons, the "Spend Artisan" button and the Forfeit /
- *     End-Action switch re-render (a spent step shrinks the count, at 0 the
- *     advance buttons vanish; a spent Artisan raises the count and re-gates the
- *     button on the new Artisan count).
+ *     artisans / subactionTaken, plus the Horse gate: the player's Horse count and
+ *     the per-track Horse cost of the NEXT step, so the advance buttons re-gate on
+ *     affordability) like the Trade action's "tradeChanged".
  *
- * The line-crossing horse cost and the golden-wheel reward (take a set-aside
- * Achievement token or +1 Influence) are later steps (p.12); a wheel at the
- * finish stays put here (the step is still consumed).
+ * The line-crossing Horse cost is implemented (p.12): some step advancements cost
+ * Horse resources — step 3->4 and 5->6 cost 1 Horse, step 7->8 costs 2 Horses (the
+ * cost is the position being left, via Hippodrome::stepHorseCost, the single source
+ * of truth). A player cannot take a step they cannot afford (the advance is
+ * rejected, the wheel does not move and no step is spent); a step taken deducts
+ * its Horses from the player's board (the "resourcesChanged" notification redraws
+ * it). The golden-wheel reward (take a set-aside Achievement token or +1
+ * Influence) is a later step; a wheel at the finish stays put here (the step is
+ * still consumed).
  *
  * All sub-actions are guarded by requireRaceActive (the active action must be the
  * Race action), so they can never run under a different action sub-state.
@@ -95,6 +99,13 @@ class RaceAction extends ActionStateBase
      * uses `power` for the title and `stepsRemaining` to gate the three advance
      * buttons (one per track, enabled while > 0) and to show "N steps remaining".
      *
+     * It also carries the Horse gate (rulebook p.12): `horses` — the player's
+     * Horse count — and `stepHorseCost` — the per-track cost of the NEXT step
+     * (read from the current wheel positions, via Hippodrome::stepHorseCost). A
+     * step that costs Horses (step 3->4 / 5->6 cost 1, step 7->8 costs 2) cannot
+     * be taken without the required Horses, so the front end enables a track's
+     * advance button only while `horses >= stepHorseCost[track]`.
+     *
      * @return array<string, mixed>
      */
     public function getArgs(): array
@@ -105,6 +116,14 @@ class RaceAction extends ActionStateBase
         // The available Artisans gate the "Spend Artisan (+1 step)" button: one
         // Artisan per extra step, repeatable while the pool is non-empty.
         $args['artisans'] = $this->game->getArtisans($playerId);
+        // The Horse gate (rulebook p.12): a step that costs Horses (step 3->4 /
+        // 5->6 / 7->8) cannot be taken without the required Horses. `horses` is the
+        // player's Horse count; `stepHorseCost` is the per-track cost of the NEXT
+        // step (read from the current wheel positions via Hippodrome::stepHorseCost,
+        // the single source of truth), so the front end enables a track's advance
+        // button only while `horses >= stepHorseCost[track]`.
+        $args['horses'] = $this->game->getGood($playerId, 'horse');
+        $args['stepHorseCost'] = $this->stepHorseCosts($playerId);
         return $args;
     }
 
@@ -115,11 +134,19 @@ class RaceAction extends ActionStateBase
      * advance buttons re-check via "raceChanged"); when the last step is spent the
      * advance buttons vanish and End Action is the only completion.
      *
+     * The step's Horse cost (rulebook p.12 — step 3->4 / 5->6 cost 1 Horse, step
+     * 7->8 costs 2 Horses; the cost is the position being left, via
+     * Hippodrome::stepHorseCost) is paid from the player's Horse resource: a step
+     * the player cannot afford is rejected (the wheel does not move and no step is
+     * spent); a step taken deducts its Horses, reflected on the player's board by
+     * the "resourcesChanged" notification.
+     *
      * @param string $track the track to advance (red / blue / white)
      * @param int $activePlayerId the acting player
      * @return void
      * @throws UserException if the Race action is not the active one, the track is
-     *   unknown, or no steps remain (all power already spent)
+     *   unknown, no steps remain (all power already spent), or the step's Horse
+     *   cost cannot be met (the player holds too few Horses)
      */
     #[PossibleAction]
     public function actAdvanceWheel(string $track, int $activePlayerId): void
@@ -134,9 +161,35 @@ class RaceAction extends ActionStateBase
             throw new UserException('You have no Race steps remaining');
         }
 
+        // The Horse cost of this step (rulebook p.12): the cost of advancing the
+        // track's wheel one position from its CURRENT position (the position being
+        // left, read before the move). The rest of the steps cost nothing.
+        $cost = $this->stepHorseCosts($activePlayerId)[$track];
+        $horses = $this->game->getGood($activePlayerId, 'horse');
+
+        // A player cannot take a step they cannot afford: if the step costs Horses
+        // and the player holds fewer than the cost, the advance is rejected before
+        // anything changes (the wheel does not move and no step is spent).
+        if ($cost > 0 && $horses < $cost) {
+            throw new UserException(sprintf(
+                'You cannot advance the %s track: that step costs %d %s but you have only %d',
+                $track,
+                $cost,
+                $cost === 1 ? 'horse' : 'horses',
+                $horses
+            ));
+        }
+
         // Move the wheel one position (the geometry + stacking come from
         // Hippodrome; Game persists the changed rows).
         $this->game->advanceWheel($activePlayerId, $track);
+
+        // Deduct the Horses the step cost (the rest cost nothing). The deduction is
+        // reflected on the player's board by the "resourcesChanged" notification
+        // below (the board is drawn once in setup() and kept in sync live here).
+        if ($cost > 0) {
+            $this->game->addGood($activePlayerId, 'horse', -$cost);
+        }
 
         // One step consumed — regardless of whether the wheel actually moved (a
         // wheel at the finish stays put, the step is still spent). The flag lives
@@ -147,11 +200,17 @@ class RaceAction extends ActionStateBase
         // Forfeit / End-Action gate (Forfeit closes, End Action opens).
         $this->game->markActionSubActionPerformed();
 
-        // Two in-state notifications (BGA does not re-run onEnteringState without a
-        // state transition): "wheelMoved" redraws the board (the moved wheel),
+        // In-state notifications (BGA does not re-run onEnteringState without a
+        // state transition): "wheelMoved" redraws the board (the moved wheel);
         // "raceChanged" re-renders the status-bar buttons + title (the spent step
-        // shrinks the remaining count; at 0 the advance buttons vanish).
+        // shrinks the remaining count; at 0 the advance buttons vanish; the
+        // per-track Horse cost is re-read from the moved wheel, so the next
+        // advance's affordability re-gates); and "resourcesChanged" — only when
+        // Horses were spent — redraws the player board (the reduced Horse count).
         $this->notifyWheelMoved($activePlayerId, $track, $remaining - 1);
+        if ($cost > 0) {
+            $this->notifyHorsesSpent($activePlayerId, $cost);
+        }
         $this->notifyRaceChanged($activePlayerId);
     }
 
@@ -254,6 +313,34 @@ class RaceAction extends ActionStateBase
     }
 
     /**
+     * The Horse cost of the NEXT step on each track (rulebook p.12 — step 3->4 /
+     * 5->6 cost 1 Horse, step 7->8 costs 2 Horses; the cost is the position being
+     * left, via Hippodrome::stepHorseCost, the single source of truth). Read from
+     * the current wheel state (getWheelsState): for each of the player's three
+     * wheels (one per track) the cost is the function of its current position. A
+     * track the player has no wheel on (should not happen — every player has a
+     * wheel on every track) costs 0. Used to gate the three advance buttons
+     * (getArgs / notifyRaceChanged) and to check / deduct the Horses in
+     * actAdvanceWheel.
+     *
+     * @param int $playerId the acting player
+     * @return array{red: int, blue: int, white: int} the per-track next-step cost
+     */
+    private function stepHorseCosts(int $playerId): array
+    {
+        $costs = ['red' => 0, 'blue' => 0, 'white' => 0];
+        foreach ($this->game->getWheelsState() as $wheel) {
+            if ((int) $wheel['player_id'] === $playerId) {
+                $track = (string) $wheel['track'];
+                if (isset($costs[$track])) {
+                    $costs[$track] = Hippodrome::stepHorseCost((int) $wheel['position']);
+                }
+            }
+        }
+        return $costs;
+    }
+
+    /**
      * Record one spent step in the current turn (the `race_steps_advanced` flag).
      * The flag lives in the current turn (reset per turn in
      * ForumTurn::newTurn), so it survives a mid-action page refresh; the remaining
@@ -347,11 +434,43 @@ class RaceAction extends ActionStateBase
     }
 
     /**
+     * The "resourcesChanged" notification for a Horse-spend (mirrors
+     * notifyArtisanSpent): the player's fresh board row, so the player board (drawn
+     * once in setup()) redraws the reduced Horse count without a page refresh. The
+     * log message names the player, so the args also carry the BGA log keys
+     * (player_id + player_name, for colour formatting) alongside the board row —
+     * harmless to the front end, which reads only the row's id + resource fields.
+     *
+     * @param int $playerId the acting player
+     * @param int $cost     the Horses spent (1 or 2)
+     */
+    private function notifyHorsesSpent(int $playerId, int $cost): void
+    {
+        // The fresh board row (id + resource fields, the reduced Horse count)
+        // redraws the player board; the log keys (player_id + player_name) name the
+        // player in the message. The amount is pre-formatted (singular / plural) so
+        // the log message's ${amount} placeholder needs no client-side plural rule.
+        $row = $this->game->playerResourceRow($playerId);
+        $row['player_id'] = $playerId;
+        $row['player_name'] = $this->game->getPlayerNameById($playerId);
+        $amount = $cost === 1 ? '1 horse' : $cost . ' horses';
+
+        $this->bga->notify->all(
+            'resourcesChanged',
+            clienttranslate('${player_name} spends ${amount} to advance the wheel'),
+            // The log message's ${amount} placeholder (the pre-formatted singular /
+            // plural amount) must be in the args; merge it into the board row.
+            array_merge($row, ['amount' => $amount])
+        );
+    }
+
+    /**
      * The "raceChanged" notification: the fresh button gates (the same race fields
      * getArgs sends — power / stepsRemaining / artisans, plus the acting player's
-     * id and the Forfeit / End-Action gate), so the front end re-renders the Race
-     * sub-state's status-bar buttons after an in-state sub-action (BGA does not
-     * re-run onEnteringState without a state transition). Mirrors the Trade
+     * id, the Forfeit / End-Action gate, and the Horse gate: the player's Horse
+     * count and the per-track cost of the NEXT step), so the front end re-renders
+     * the Race sub-state's status-bar buttons after an in-state sub-action (BGA
+     * does not re-run onEnteringState without a state transition). Mirrors the Trade
      * action's "tradeChanged".
      *
      * @param int $playerId the acting player
@@ -370,6 +489,12 @@ class RaceAction extends ActionStateBase
                 // advance it is unchanged).
                 'artisans'       => $this->game->getArtisans($playerId),
                 'subactionTaken' => $this->game->hasActionSubActionTaken(),
+                // The Horse gate (rulebook p.12): the player's Horse count + the
+                // per-track cost of the NEXT step (re-read after the move, so the
+                // next advance's affordability re-gates), so the front end enables a
+                // track's advance button only while horses >= stepHorseCost[track].
+                'horses'         => $this->game->getGood($playerId, 'horse'),
+                'stepHorseCost'  => $this->stepHorseCosts($playerId),
             ]
         );
     }

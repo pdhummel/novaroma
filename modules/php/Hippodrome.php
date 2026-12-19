@@ -697,6 +697,39 @@ class Hippodrome
         return $result;
     }
 
+    /**
+     * The Horse cost of advancing the wheel one step FROM the given position
+     * (0-based, the position being left) — rulebook p.12. Most steps cost
+     * nothing; three "line crossings" cost Horses, and a player must hold the
+     * resource to take such a step:
+     *   - from step 3 to 4 (position 2 -> 3): 1 horse;
+     *   - from step 5 to 6 (position 4 -> 5): 1 horse;
+     *   - from step 7 to 8 (position 6 -> 7): 2 horses.
+     *
+     * The rulebook numbers the 8 positions 1..8 (step 1 = the start, step 8 = the
+     * finish); "from step N to N+1" is the advancement leaving position N - 1
+     * (0-based), so the costs fall on the 0-based positions 2, 4 and 6. A position
+     * at or beyond the finish costs 0 (the step is a no-op — see advanceWheel,
+     * which clamps at the finish).
+     *
+     * This is the single source of truth for a step's Horse cost (like
+     * trackPosition for the geometry): RaceAction reads it to gate an advance
+     * (a player cannot take a step they cannot afford) and to deduct the Horses
+     * from the player's board when the step is taken.
+     *
+     * @param int $position the 0-based position being left (0 = start, 7 = finish)
+     * @return int the Horse cost of the next step (0, 1 or 2)
+     */
+    public static function stepHorseCost(int $position): int
+    {
+        return match ($position) {
+            2 => 1, // step 3 -> 4
+            4 => 1, // step 5 -> 6
+            6 => 2, // step 7 -> 8
+            default => 0,
+        };
+    }
+
     // -------------------------------------------------------------------------
     // Unclaimed Achievement tokens (the per-player supply in the Hippodrome).
     // -------------------------------------------------------------------------

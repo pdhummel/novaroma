@@ -578,6 +578,25 @@ namespace {
         return null;
     }
 
+    /**
+     * Push the acting player's wheel on a track to a given position (the in-memory
+     * DB shape, the string-typed position), mirroring the inline "push to the
+     * finish" in [10]. Used to set up a costly step: the step's Horse cost is the
+     * position being left (Hippodrome::stepHorseCost), so placing the wheel at
+     * position 2 / 4 / 6 makes the next advance cost 1 / 1 / 2 Horses.
+     */
+    function push_wheel(int $playerId, string $track, int $position): void
+    {
+        $id = 'wheel-' . $playerId . '-' . $track;
+        foreach (Table::$hippodromeWheels as &$w) {
+            if ($w['wheel_id_str'] === $id) {
+                $w['position'] = (string) $position;
+                break;
+            }
+        }
+        unset($w);
+    }
+
     echo "== Race action sub-action tests ==\n";
 
     // -----------------------------------------------------------------------
@@ -1124,6 +1143,148 @@ namespace {
     assert_true($next === ForumTurn::class, 'actFinish (End Action) returns ForumTurn after an Artisan spend', $failures, $checks);
     assert_true($g->getCurrentTurn()['row_action_status'] === Game::TURN_ACTION_PERFORMED, 'actFinish marks the Race action performed', $failures, $checks);
     assert_true($g->getActiveAction() === null, 'actFinish clears the active action', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 18. Hippodrome::stepHorseCost (the single source of truth for a step's
+    //     Horse cost, rulebook p.12): the rulebook's step 1..8 is the 0-based
+    //     position + 1, so "from step N to N+1" leaves position N-1 — the costs
+    //     fall on the 0-based positions 2 (1 horse), 4 (1 horse) and 6 (2 horses);
+    //     every other step is free.
+    // -----------------------------------------------------------------------
+    echo "\n[18] Hippodrome::stepHorseCost: the per-step Horse cost mapping\n";
+
+    assert_true(Hippodrome::stepHorseCost(0) === 0, 'step 1 -> 2 (position 0) costs 0', $failures, $checks);
+    assert_true(Hippodrome::stepHorseCost(1) === 0, 'step 2 -> 3 (position 1) costs 0', $failures, $checks);
+    assert_true(Hippodrome::stepHorseCost(2) === 1, 'step 3 -> 4 (position 2) costs 1 horse', $failures, $checks);
+    assert_true(Hippodrome::stepHorseCost(3) === 0, 'step 4 -> 5 (position 3) costs 0', $failures, $checks);
+    assert_true(Hippodrome::stepHorseCost(4) === 1, 'step 5 -> 6 (position 4) costs 1 horse', $failures, $checks);
+    assert_true(Hippodrome::stepHorseCost(5) === 0, 'step 6 -> 7 (position 5) costs 0', $failures, $checks);
+    assert_true(Hippodrome::stepHorseCost(6) === 2, 'step 7 -> 8 (position 6) costs 2 horses', $failures, $checks);
+    assert_true(Hippodrome::stepHorseCost(7) === 0, 'at the finish (position 7) the next step is a no-op (costs 0)', $failures, $checks);
+    assert_true(Hippodrome::stepHorseCost(-1) === 0, 'a position below the start costs 0', $failures, $checks);
+    assert_true(Hippodrome::stepHorseCost(8) === 0, 'a position beyond the finish costs 0', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 19. RaceAction::getArgs carries the Horse gate: the player's Horse count
+    //     (`horses`) and the per-track cost of the NEXT step (`stepHorseCost`,
+    //     read from each wheel's current position via Hippodrome::stepHorseCost).
+    // -----------------------------------------------------------------------
+    echo "\n[19] RaceAction::getArgs carries the Horse gate (horses + per-track stepHorseCost)\n";
+
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 3]];
+    // The red wheel at position 2 -> its next step costs 1 horse; blue / white
+    // stay at position 0 -> their next step is free.
+    push_wheel(1, 'red', 2);
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    $args = (new RaceAction($g))->getArgs();
+    assert_true($args['horses'] === 3, 'getArgs carries the player Horse count (3)', $failures, $checks);
+    assert_true(is_array($args['stepHorseCost'] ?? null), 'getArgs carries a per-track stepHorseCost map', $failures, $checks);
+    assert_true($args['stepHorseCost']['red'] === 1, 'stepHorseCost: red at position 2 -> next step costs 1 horse', $failures, $checks);
+    assert_true($args['stepHorseCost']['blue'] === 0, 'stepHorseCost: blue at position 0 -> next step costs 0', $failures, $checks);
+    assert_true($args['stepHorseCost']['white'] === 0, 'stepHorseCost: white at position 0 -> next step costs 0', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 20. actAdvanceWheel deducts the Horses for a costly step (the position
+    //     being left costs them), spends the step, marks the sub-action, and
+    //     reflects the deduction on the player's board (resourcesChanged) + the
+    //     fresh Horse gate (raceChanged re-gates the next step's cost).
+    // -----------------------------------------------------------------------
+    echo "\n[20] actAdvanceWheel deducts Horses for a costly step + redraws the board\n";
+
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 3]];
+    push_wheel(1, 'red', 2); // the next step (2 -> 3) costs 1 horse
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+
+    (new RaceAction($g))->actAdvanceWheel('red', 1);
+
+    // The wheel moved 2 -> 3 and the Horse was deducted (3 -> 2).
+    assert_true(wheel_at($g->getWheelsState(), 1, 'red')[0] === 3, 'the costly advance moved the red wheel 2 -> 3', $failures, $checks);
+    assert_true((int) $g->getGood(1, 'horse') === 2, 'the costly advance deducted 1 horse (3 -> 2)', $failures, $checks);
+    // The step was spent and a sub-action was taken (the gate flips).
+    assert_true((int) ($g->getCurrentTurn()['race_steps_advanced'] ?? 0) === 1, 'the costly advance spent a step', $failures, $checks);
+    assert_true($g->hasActionSubActionTaken(), 'the costly advance marks a sub-action taken', $failures, $checks);
+    // The "resourcesChanged" notification carries the reduced Horse count (the
+    // board redraw) + the log keys (the message names the player).
+    $rc = find_notify($g, 'resourcesChanged');
+    assert_true($rc !== null, 'a costly advance emits resourcesChanged (the board redraw)', $failures, $checks);
+    assert_true((int) ($rc[1]['horse'] ?? -1) === 2, 'resourcesChanged carries the reduced Horse count (2)', $failures, $checks);
+    assert_true(array_key_exists('player_id', $rc[1]) && array_key_exists('player_name', $rc[1]),
+        'resourcesChanged carries the log keys (player_id + player_name)', $failures, $checks);
+    // The "raceChanged" carries the fresh Horse gate: the reduced count + the
+    // re-gated per-track cost (red is now at position 3 -> its next step is free).
+    $rcg = find_notify($g, 'raceChanged');
+    assert_true((int) ($rcg[1]['horses'] ?? -1) === 2, 'raceChanged carries the reduced Horse count (2)', $failures, $checks);
+    assert_true($rcg[1]['stepHorseCost']['red'] === 0, 'raceChanged re-gates: red at 3 -> next step costs 0', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 21. A step the player cannot afford is rejected: the wheel does not move,
+    //     no step is spent, no Horse is deducted, and no sub-action is taken
+    //     (Forfeit stays available). The guard reads the cost from the position
+    //     being left (here position 6 -> the next step costs 2 Horses).
+    // -----------------------------------------------------------------------
+    echo "\n[21] actAdvanceWheel rejects a costly step the player cannot afford\n";
+
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 0]]; // no Horses
+    push_wheel(1, 'red', 6); // the next step (6 -> 7) costs 2 Horses
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+
+    assert_throws(static fn () => (new RaceAction($g))->actAdvanceWheel('red', 1),
+        'a costly step the player cannot afford is rejected', $failures, $checks);
+    // Nothing changed: no move, no step, no deduction, no sub-action.
+    assert_true(wheel_at($g->getWheelsState(), 1, 'red')[0] === 6, 'the rejected advance did not move the wheel (stays 6)', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['race_steps_advanced'] ?? 0) === 0, 'the rejected advance spent no step', $failures, $checks);
+    assert_true((int) $g->getGood(1, 'horse') === 0, 'the rejected advance deducted no horse', $failures, $checks);
+    assert_true(!$g->hasActionSubActionTaken(), 'the rejected advance took no sub-action (Forfeit still available)', $failures, $checks);
+    assert_true(find_notify($g, 'resourcesChanged') === null, 'a rejected advance emits no resourcesChanged', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 22. The 2-Horse step (rulebook step 7 -> 8, position 6 -> 7) deducts 2
+    //     Horses at once (the step into the finish).
+    // -----------------------------------------------------------------------
+    echo "\n[22] the 2-Horse step (step 7 -> 8) deducts 2 Horses at once\n";
+
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 2]];
+    push_wheel(1, 'red', 6); // the next step (6 -> 7) costs 2 Horses
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+
+    (new RaceAction($g))->actAdvanceWheel('red', 1);
+
+    assert_true(wheel_at($g->getWheelsState(), 1, 'red')[0] === 7, 'the 2-horse advance moved the red wheel 6 -> 7 (the finish)', $failures, $checks);
+    assert_true((int) $g->getGood(1, 'horse') === 0, 'the 2-horse advance deducted 2 horses (2 -> 0)', $failures, $checks);
+    $rc = find_notify($g, 'resourcesChanged');
+    assert_true((int) ($rc[1]['horse'] ?? -1) === 0, 'resourcesChanged carries the reduced Horse count (0)', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 23. A free step (the position being left costs 0) deducts no Horses and
+    //     emits no resourcesChanged (contrast to [20]: only a costly step
+    //     redraws the player board).
+    // -----------------------------------------------------------------------
+    echo "\n[23] a free step (cost 0) deducts no Horses and emits no resourcesChanged\n";
+
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 2]];
+    // The red wheel at position 0 -> the next step (0 -> 1) costs 0.
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+
+    (new RaceAction($g))->actAdvanceWheel('red', 1);
+
+    assert_true(wheel_at($g->getWheelsState(), 1, 'red')[0] === 1, 'the free advance moved the red wheel 0 -> 1', $failures, $checks);
+    assert_true((int) $g->getGood(1, 'horse') === 2, 'a free step deducted no horse (stays 2)', $failures, $checks);
+    assert_true(find_notify($g, 'resourcesChanged') === null, 'a free step emits no resourcesChanged (nothing deducted)', $failures, $checks);
 
     // -----------------------------------------------------------------------
     // Summary

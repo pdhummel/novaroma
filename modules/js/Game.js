@@ -1386,6 +1386,15 @@ class BuildAction extends ActionStateBase {
  * status-bar title ("N steps remaining") and the log; the advance buttons are
  * enabled only while > 0.
  *
+ * Some steps cost Horse resources (rulebook p.12): step 3->4 and 5->6 cost 1
+ * Horse, step 7->8 costs 2 Horses (the cost is the position being left, from the
+ * backend's Hippodrome::stepHorseCost). A step the player cannot afford is not
+ * taken, so its "Advance" button is omitted (gated on `horses >=
+ * stepHorseCost[track]`, the same gate the backend enforces in actAdvanceWheel);
+ * an affordable costly step names its cost in the button label (e.g. "Advance Red
+ * (1 horse)"). Taking a costly step deducts the Horses from the player's board
+ * (the "resourcesChanged" notification redraws it).
+ *
  * In addition to the power steps the player may, any number of times while they
  * hold available Artisans (the `artisans` gate), spend one for an extra step
  * ("Spend Artisan (+1 step)" → actSpendArtisanForStep, rulebook p.12 step 2:
@@ -1398,12 +1407,13 @@ class BuildAction extends ActionStateBase {
  * transition), so the status-bar buttons + title are re-rendered by the
  * "raceChanged" notification (NOT onEnteringState); the board wheels by the
  * "wheelMoved" notification (an advance) and the player board by the
- * "resourcesChanged" notification (an Artisan-spend). The two completions from the
+ * "resourcesChanged" notification (an Artisan-spend, or a step that spent Horses). The two completions from the
  * base are mutually exclusive (rulebook p.7: forfeit OR take sub-actions, not
  * both): Forfeit (actForfeit) while no advance OR Artisan-spend has been taken,
  * End Action (actFinish) once at least one has.
  *
- * The line-crossing horse cost and the golden-wheel reward are later steps (p.12).
+ * The golden-wheel reward (take a set-aside Achievement token or +1 Influence) is
+ * a later step (p.12); a wheel at the finish stays put (the step is still spent).
  */
 class RaceAction extends ActionStateBase {
     /** The action's power (rulebook p.7), from getArgs / raceChanged. */
@@ -1415,6 +1425,14 @@ class RaceAction extends ActionStateBase {
     /** The player's available Artisans (the "Spend Artisan (+1 step)" button is
      *  enabled while > 0); from getArgs / raceChanged. */
     _artisans = 0;
+    /** The player's Horse resource count; gates the advance buttons that cost
+     *  Horses (a track's advance is enabled only while `horses >=
+     *  stepHorseCost[track]`); from getArgs / raceChanged. */
+    _horses = 0;
+    /** The per-track Horse cost of the NEXT step (the cost of advancing that
+     *  track's wheel one step from its current position, from the backend's
+     *  Hippodrome::stepHorseCost); from getArgs / raceChanged. */
+    _stepHorseCost = {};
 
     actionLabel() {
         return 'Race';
@@ -1452,16 +1470,27 @@ class RaceAction extends ActionStateBase {
         }
         this.bga.statusBar.removeActionButtons();
 
-        // 1. One "Advance <track>" button per track, enabled while steps remain.
-        //    Each advances that track's wheel one step (consuming one step). The
-        //    steps remaining are shown in the title (see _setRaceTitle), not on the
-        //    buttons, so the labels are plain static strings.
+        // 1. One "Advance <track>" button per track, enabled while steps remain AND
+        //    the step's Horse cost can be met (rulebook p.12 — step 3->4 / 5->6 cost
+        //    1 Horse, step 7->8 costs 2 Horses; a step the player cannot afford is
+        //    not taken, so its button is omitted — the same gate the backend
+        //    enforces in actAdvanceWheel). Each advances that track's wheel one step
+        //    (consuming one step); the steps remaining are shown in the title (see
+        //    _setRaceTitle). When the step costs Horses the label names the cost
+        //    (e.g. "Advance Red (1 horse)") so the player knows before clicking.
         if (this._stepsRemaining > 0) {
             for (const track of Game.RACE_TRACKS) {
-                this.bga.statusBar.addActionButton(
-                    _('Advance ' + Game.trackLabel(track)),
-                    () => this.onAdvance(track)
-                );
+                // The Horse cost of this track's next step (0 when the step is free
+                // or the backend sent no cost map). An unaffordable step is skipped
+                // (no button): the player cannot take it.
+                const cost = Number(this._stepHorseCost[track]) || 0;
+                if (cost > this._horses) {
+                    continue;
+                }
+                const label = cost > 0
+                    ? _('Advance ' + Game.trackLabel(track) + ' (' + (cost === 1 ? '1 horse' : cost + ' horses') + ')')
+                    : _('Advance ' + Game.trackLabel(track));
+                this.bga.statusBar.addActionButton(label, () => this.onAdvance(track));
             }
         }
 
@@ -1510,12 +1539,18 @@ class RaceAction extends ActionStateBase {
      * Parse the Race button gates from an args object (getArgs / the
      * "raceChanged" notification). Shared by onEnteringState and notif_raceChanged.
      *
-     * @param {{power: number|null, stepsRemaining: number, artisans: number}} args
+     * @param {{power: number|null, stepsRemaining: number, artisans: number, horses: number, stepHorseCost: Record<string, number>}} args
      */
     _applyRaceArgs(args) {
         this._power = args.power == null ? null : Number(args.power);
         this._stepsRemaining = Number(args.stepsRemaining) || 0;
         this._artisans = Number(args.artisans) || 0;
+        // The Horse gate (rulebook p.12): the player's Horse count + the per-track
+        // cost of the NEXT step (a missing map is treated as no cost on any track).
+        this._horses = Number(args.horses) || 0;
+        this._stepHorseCost = (args.stepHorseCost && typeof args.stepHorseCost === 'object')
+            ? args.stepHorseCost
+            : {};
     }
 
     /**
