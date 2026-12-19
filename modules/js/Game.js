@@ -1372,12 +1372,135 @@ class BuildAction extends ActionStateBase {
     }
 }
 
-/** Race action (skeleton stub). */
+/**
+ * Race action (rulebook p.12, the core advance mechanic).
+ *
+ * The active player advances their Hippodrome wheel tokens by the action's power
+ * (rulebook p.7): each power is one step, splittable across the 3 tracks. A
+ * power-1 action gives 1 step (advance one track's wheel once); a power-2 action
+ * gives 2 steps (advance one track twice, or two tracks once each). Each
+ * "Advance <track>" button moves that track's wheel one step toward the finish
+ * (stacking on occupied positions — the backend recomputes the stack), consuming
+ * one of the `stepsRemaining` (power minus the steps already advanced this
+ * action). The steps remaining are shown in the status-bar title ("N steps
+ * remaining") and the log; the advance buttons are enabled only while > 0.
+ *
+ * Each advance is an in-state action (no state transition), so the status-bar
+ * buttons + title are re-rendered by the "raceChanged" notification (NOT
+ * onEnteringState), and the board wheels by the "wheelMoved" notification. The two
+ * completions from the base are mutually exclusive (rulebook p.7: forfeit OR take
+ * sub-actions, not both): Forfeit (actForfeit) while no advance has been taken,
+ * End Action (actFinish) once at least one has (or all steps are spent).
+ *
+ * The line-crossing horse cost, the golden-wheel reward and the optional
+ * Artisan-for-+1-space (p.12) are later steps.
+ */
 class RaceAction extends ActionStateBase {
+    /** The action's power (rulebook p.7), from getArgs / raceChanged. */
+    _power = null;
+    /** The steps not yet advanced this action (power minus advanced); gates the
+     *  advance buttons (> 0) and the title's "N steps remaining". */
+    _stepsRemaining = 0;
+
     actionLabel() {
         return 'Race';
     }
+
+    /**
+     * Store the Race button gates (power + stepsRemaining) and the Forfeit /
+     * End-Action gate from the sub-state args, then set the title (with the steps
+     * remaining) and render the buttons. Overrides the base onEnteringState (which
+     * sets a plain "<name> (<power>) action" title) to show the steps remaining.
+     *
+     * @param {ActionSubStateArgs & {stepsRemaining: number}} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    onEnteringState(args, isCurrentPlayerActive) {
+        this._applyRaceArgs(args);
+        this._subactionTaken = !!args.subactionTaken;
+        this._setRaceTitle(isCurrentPlayerActive);
+        this.renderActionButtons(isCurrentPlayerActive);
+    }
+
+    /**
+     * Render the Race sub-state's controls in the top status bar: the three
+     * "Advance <track>" buttons (one per track, red / blue / white top-to-bottom),
+     * each enabled while steps remain, then the single completion — Forfeit or End
+     * Action, mutually exclusive (the `_subactionTaken` gate). Shown only to the
+     * active player.
+     *
+     * @param {boolean} isCurrentPlayerActive
+     */
+    renderActionButtons(isCurrentPlayerActive) {
+        if (!isCurrentPlayerActive) {
+            return;
+        }
+        this.bga.statusBar.removeActionButtons();
+
+        // 1. One "Advance <track>" button per track, enabled while steps remain.
+        //    Each advances that track's wheel one step (consuming one step). The
+        //    steps remaining are shown in the title (see _setRaceTitle), not on the
+        //    buttons, so the labels are plain static strings.
+        if (this._stepsRemaining > 0) {
+            for (const track of Game.RACE_TRACKS) {
+                this.bga.statusBar.addActionButton(
+                    _('Advance ' + Game.trackLabel(track)),
+                    () => this.onAdvance(track)
+                );
+            }
+        }
+
+        // 2/3. The completion is mutually exclusive (rulebook p.7: forfeit OR take
+        //       sub-actions, not both): Forfeit is shown only while no advance has
+        //       been taken, End Action only once one has (or all steps are spent).
+        if (!this._subactionTaken) {
+            this.bga.statusBar.addActionButton(_('Forfeit'), () => this.onForfeit());
+        } else {
+            this.bga.statusBar.addActionButton(_('End Action'), () => this.onEndAction());
+        }
+    }
+
+    /**
+     * Advance the given track's wheel one step (actAdvanceWheel): spend one of the
+     * action's steps. On success the "wheelMoved" / "raceChanged" notifications
+     * redraw the board and re-render the buttons + title.
+     *
+     * @param {string} track one of Game.RACE_TRACKS (red / blue / white)
+     */
+    onAdvance(track) {
+        this.bga.actions.performAction('actAdvanceWheel', { track }).then(() => {});
+    }
+
+    /**
+     * Parse the Race button gates from an args object (getArgs / the
+     * "raceChanged" notification). Shared by onEnteringState and notif_raceChanged.
+     *
+     * @param {{power: number|null, stepsRemaining: number}} args
+     */
+    _applyRaceArgs(args) {
+        this._power = args.power == null ? null : Number(args.power);
+        this._stepsRemaining = Number(args.stepsRemaining) || 0;
+    }
+
+    /**
+     * Set the status-bar title for the Race action, including the steps remaining
+     * (the "message to the player"): e.g. "Race (2) action — You · 2 steps
+     * remaining" (singular/plural), or "… · all steps used" once spent.
+     *
+     * @param {boolean} isCurrentPlayerActive
+     */
+    _setRaceTitle(isCurrentPlayerActive) {
+        const who = isCurrentPlayerActive ? _('You') : _('${actplayer}');
+        const name = this.actionLabel();
+        const powerLabel = this._power == null ? name : `${name} (${this._power})`;
+        const steps = this._stepsRemaining;
+        const stepsText = steps === 0
+            ? 'all steps used'
+            : `${steps} ${steps === 1 ? 'step' : 'steps'} remaining`;
+        this.bga.statusBar.setTitle(`${powerLabel} action — ${who} · ${stepsText}`);
+    }
 }
+
 
 /** Produce action (skeleton stub). */
 class ProduceAction extends ActionStateBase {
@@ -1911,6 +2034,26 @@ export class Game {
      */
     static goodLabel(good) {
         return good.charAt(0).toUpperCase() + good.slice(1);
+    }
+
+    /**
+     * The three race tracks, in board order (top to bottom): red, blue, white.
+     * Matches Hippodrome::TRACK_COLORS (the TRACK_Y order), so the Race action's
+     * "Advance <track>" buttons (Game.js RaceAction::renderActionButtons) line up
+     * with the tracks as they are drawn. Each player has one wheel per track.
+     *
+     * @type {string[]}
+     */
+    static RACE_TRACKS = ['red', 'blue', 'white'];
+
+    /**
+     * Capitalise a track name for a button / hover label, e.g. "red" -> "Red".
+     *
+     * @param {string} track one of RACE_TRACKS
+     * @returns {string}
+     */
+    static trackLabel(track) {
+        return track.charAt(0).toUpperCase() + track.slice(1);
     }
 
     /**
@@ -3420,6 +3563,47 @@ export class Game {
         this.tradeAction._subactionTaken = !!args.subactionTaken;
         this.tradeAction._gates = this.tradeAction._gatesFromArgs(args);
         this.tradeAction.renderActionButtons(isActive);
+    }
+
+    /**
+     * Handle the "wheelMoved" notification: a Race advance (an in-state action)
+     * moved a wheel, so replace gamedatas.wheels wholesale with the fresh full
+     * wheel state (the backend's getWheelsState — every track, the moved wheel now
+     * at its new position / stack order) and redraw the board (idempotent
+     * setupWheels). The board is drawn once in setup() and BGA does not re-run it
+     * on a state change, so the moved wheel must be redrawn here. The status-bar
+     * buttons + title are re-rendered separately by the "raceChanged" notification
+     * (the same payload the backend sends alongside this one).
+     *
+     * @param {{playerId: number, track: string, steps: string, wheels: HippodromeWheel[]}} args
+     */
+    async notif_wheelMoved(args) {
+        if (Array.isArray(args.wheels)) {
+            this.gamedatas.wheels = args.wheels;
+            this.setupWheels();
+        }
+    }
+
+    /**
+     * Handle the "raceChanged" notification: a Race advance (an in-state action)
+     * re-sends the action gates (power / stepsRemaining / subactionTaken), so
+     * re-render the status-bar buttons + title — a spent step shrinks
+     * stepsRemaining (the advance buttons vanish once it hits 0) and the Forfeit /
+     * End-Action switch flips the moment the first advance is taken (Forfeit
+     * closes, End Action opens). The board wheels are redrawn separately by the
+     * "wheelMoved" notification. Shown only to the acting player (a spectator
+     * re-renders nothing).
+     *
+     * @param {{playerId: number, power: number|null, stepsRemaining: number, subactionTaken: boolean}} args
+     */
+    async notif_raceChanged(args) {
+        // The buttons + title are shown only to the acting player (the one whose
+        // Race action this is); a spectator re-renders nothing.
+        const isActive = Number(this.gamedatas && this.gamedatas.me) === Number(args.playerId);
+        this.raceAction._applyRaceArgs(args);
+        this.raceAction._subactionTaken = !!args.subactionTaken;
+        this.raceAction._setRaceTitle(isActive);
+        this.raceAction.renderActionButtons(isActive);
     }
 
     /**

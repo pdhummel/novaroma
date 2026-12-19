@@ -712,6 +712,96 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
+     * Advance the given player's wheel on a track by one position (the Race
+     * action's step advance, rulebook p.12): the wheel moves one step toward the
+     * finish (clamped at the finish), stacking on top of any wheel already at the
+     * new position, and the wheels it leaves behind shift up in their stack. The
+     * geometry and the stack recompute come from Hippodrome::advanceWheel (the
+     * single source of truth); this reads the track's wheels, folds the result
+     * into the hippodrome_wheel rows (only the wheels whose position or stack
+     * order changed are written), so the persisted board matches the model.
+     *
+     * @param int $playerId the player whose wheel advances
+     * @param string $track the track (red / blue / white)
+     * @return void
+     * @throws \InvalidArgumentException if the track is unknown
+     * @throws \RuntimeException if the player has no wheel on the track
+     */
+    public function advanceWheel(int $playerId, string $track): void
+    {
+        // Read the track's wheels (the mover plus any it stacks onto or leaves
+        // behind); Hippodrome::advanceWheel needs the whole track to recompute the
+        // stacks at the new and the old position.
+        $wheels = $this->getCollectionFromDb(
+            "SELECT wheel_id_str, player_id, color, track, position, stack_order, `left`, `top` " .
+            "FROM hippodrome_wheel WHERE track = '" . $track . "' ORDER BY stack_order"
+        );
+
+        // Normalise to the shape Hippodrome::advanceWheel expects (id / player_id
+        // / track / position / stack_order), keeping every field so the result
+        // carries the unchanged ones (color, the original left/top) back.
+        $normalized = [];
+        if (is_array($wheels)) {
+            foreach ($wheels as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $normalized[] = [
+                    'id'          => (string) $row['wheel_id_str'],
+                    'player_id'   => (int) $row['player_id'],
+                    'color'       => (string) $row['color'],
+                    'track'       => (string) $row['track'],
+                    'position'    => (int) $row['position'],
+                    'stack_order' => (int) $row['stack_order'],
+                    'left'        => (float) $row['left'],
+                    'top'         => (float) $row['top'],
+                ];
+            }
+        }
+
+        // The new wheel set (positions + stack orders + left/top) from the model.
+        $new = Hippodrome::advanceWheel($normalized, $playerId, $track);
+
+        // Diff old vs new; write only the wheels whose position or stack order
+        // changed (a move changes the mover plus the stacks it touches).
+        $oldById = [];
+        foreach ($normalized as $row) {
+            $oldById[(string) $row['id']] = $row;
+        }
+        foreach ($new as $row) {
+            $id = (string) $row['id'];
+            $old = $oldById[$id] ?? null;
+            if ($old === null
+                || (int) $old['position'] !== (int) $row['position']
+                || (int) $old['stack_order'] !== (int) $row['stack_order']
+            ) {
+                static::DbQuery(
+                    sprintf(
+                        "UPDATE hippodrome_wheel SET position = %d, stack_order = %d, `left` = %s, `top` = %s WHERE wheel_id_str = '%s'",
+                        (int) $row['position'],
+                        (int) $row['stack_order'],
+                        self::num((float) $row['left']),
+                        self::num((float) $row['top']),
+                        $id
+                    )
+                );
+            }
+        }
+    }
+
+    /**
+     * Format a float coordinate without trailing zeros (28 not 28.000000000000004)
+     * for SQL INSERT/UPDATE strings — the same rule as the per-component `num`
+     * helpers (ForumArea / FollowerCards / Hippodrome); kept here so the wheel
+     * UPDATE (advanceWheel) carries clean coordinates.
+     */
+    private static function num(float $v): string
+    {
+        $s = rtrim(rtrim(sprintf('%.4F', $v), '0'), '.');
+        return $s === '' ? '0' : $s;
+    }
+
+    /**
      * Get the unclaimed-Achievement-token state for the front end: one entry per
      * player, projected from the player table.
      *

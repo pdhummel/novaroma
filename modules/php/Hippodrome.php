@@ -586,6 +586,117 @@ class Hippodrome
         return implode(',', $values);
     }
 
+    /**
+     * Advance one player's wheel on a track by one position (rulebook p.12, the
+     * Race action): the wheel moves one step toward the finish (position
+     * TRACK_POSITIONS - 1), clamped at the finish; when it lands on a position
+     * already holding other wheels it is placed ON TOP of them (rulebook p.12:
+     * "stack on occupied spaces") and the wheels it leaves behind shift up in
+     * their stack. Within a position the stack order is the arrival order (the
+     * existing stack_order ascending), so the wheels that were already there keep
+     * their relative order and the mover takes order 0 (the top of the stack).
+     *
+     * This is the single source of truth for the move (like {@see wheels} for the
+     * setup): the caller (Game::advanceWheel) reads the track's wheels from the
+     * DB, folds the result into the hippodrome_wheel UPDATE, so the persisted
+     * board can never diverge from this model. The line-crossing horse cost, the
+     * golden-wheel reward and the finish are a later step; here a wheel at the
+     * finish stays put (the step is still consumed by the caller).
+     *
+     * @param array<int, array{id: string, player_id: int, track: string, position: int, stack_order: int}> $wheels
+     *   the current wheels on the track (the mover plus any it stacks onto or
+     *   leaves behind), each with at least id / player_id / track / position /
+     *   stack_order
+     * @param int $playerId the player whose wheel advances
+     * @param string $track the track (one of TRACK_COLORS)
+     * @return array<int, array{id: string, player_id: int, track: string, position: int, stack_order: int, left: float, top: float}>
+     *   the same wheels with the mover's position and every wheel's stack_order
+     *   recomputed, and left/top set from trackPosition (the slot geometry)
+     * @throws \InvalidArgumentException if the track is unknown
+     * @throws \RuntimeException if the player has no wheel on the track
+     */
+    public static function advanceWheel(array $wheels, int $playerId, string $track): array
+    {
+        if (!isset(self::TRACK_Y[$track])) {
+            throw new \InvalidArgumentException(sprintf('Unknown track: %s', $track));
+        }
+        // The mover (the player's wheel on this track).
+        $mover = null;
+        foreach ($wheels as $w) {
+            if ((int) $w['player_id'] === $playerId && (string) $w['track'] === $track) {
+                $mover = $w;
+                break;
+            }
+        }
+        if ($mover === null) {
+            throw new \RuntimeException(
+                sprintf('Player %d has no wheel on the %s track', $playerId, $track)
+            );
+        }
+
+        $oldPos = (int) $mover['position'];
+        $newPos = min($oldPos + 1, self::TRACK_POSITIONS - 1);
+        // Already at the finish: the move is a no-op (the caller still consumes
+        // the step). The line-crossing / finish reward (p.12) is a later step;
+        // for now a wheel at the finish stays put, unchanged.
+        if ($newPos === $oldPos) {
+            return $wheels;
+        }
+
+        // The new position of each wheel: the mover to $newPos, the rest as-is.
+        $newPosById = [];
+        foreach ($wheels as $w) {
+            $id = (string) $w['id'];
+            $newPosById[$id] = (
+                (int) $w['player_id'] === $playerId && (string) $w['track'] === $track
+            ) ? $newPos : (int) $w['position'];
+        }
+
+        // Group by the new position, preserving arrival order (stack_order
+        // ascending) within each group.
+        $byPos = [];
+        foreach ($wheels as $w) {
+            $id = (string) $w['id'];
+            $byPos[$newPosById[$id]][] = $w;
+        }
+
+        // Recompute each position's stack order: the mover (if in the group) goes
+        // to order 0 (the top — "stacked on top of theirs"), the others keep
+        // their relative order after it.
+        $newOrderById = [];
+        foreach ($byPos as $group) {
+            usort($group, static fn (array $a, array $b): int => (int) $a['stack_order'] <=> (int) $b['stack_order']);
+            $order = 0;
+            $others = [];
+            foreach ($group as $w) {
+                if ((int) $w['player_id'] === $playerId && (string) $w['track'] === $track) {
+                    $newOrderById[(string) $w['id']] = $order++;
+                } else {
+                    $others[] = $w;
+                }
+            }
+            foreach ($others as $w) {
+                $newOrderById[(string) $w['id']] = $order++;
+            }
+        }
+
+        // The result: the same rows (same order, every other field preserved)
+        // with position / stack_order / left / top set from the recompute.
+        $result = [];
+        foreach ($wheels as $w) {
+            $id = (string) $w['id'];
+            $pos = $newPosById[$id];
+            $slot = self::trackPosition($track, $pos);
+            $row = $w;
+            $row['position']    = $pos;
+            $row['stack_order'] = $newOrderById[$id];
+            $row['left']        = (float) $slot['x'];
+            $row['top']         = (float) $slot['y'];
+            $result[] = $row;
+        }
+        return $result;
+    }
+
     // -------------------------------------------------------------------------
     // Unclaimed Achievement tokens (the per-player supply in the Hippodrome).
     // -------------------------------------------------------------------------

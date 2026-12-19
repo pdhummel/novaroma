@@ -346,6 +346,11 @@ class ForumTurn extends GameState
             // so Trade can run at most once per turn and the flag is per-turn;
             // TradeAction reads/writes it (actGainCoins, "gained" gate).
             'trade_coins_gained'  => 0,
+            // The steps already advanced this turn's Race action (0..power). The
+            // steps remaining are `power - race_steps_advanced`; TradeAction /
+            // RaceAction read/write it (actAdvanceWheel spends one step). Reset
+            // per turn so a fresh turn re-opens the Race's steps.
+            'race_steps_advanced' => 0,
         ];
     }
 
