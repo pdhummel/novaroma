@@ -1393,51 +1393,70 @@
  * A persistent board layer on the main board (#nr-board), like the chariots. The
  * wheels come from the backend (gamedatas.wheels, seeded by Game::setupWheels —
  * one per player per track at position 0 — then moved live by the Race action):
- *   - .nr-wheel   one player wheel token (a player's race position on a track);
- *                 the player colour NAME (purple / yellow / blue / pink, resolved
- *                 from the player's hex via Game.playerBoardName) selects the
- *                 token art (img/<name>-wheel.png) via [data-color];
+ *   - .nr-wheel              one player wheel token (a player's race position on a
+ *                            track); the player colour NAME (purple / yellow / blue
+ *                            / pink, resolved from the player's hex via
+ *                            Game.playerBoardName) selects the token art
+ *                            (img/<name>-wheel.png) via [data-color]. Only the TOP
+ *                            of each stack (stack order 0) is drawn as a token.
+ *   - .nr-wheel-count         the stack count badge (the number of wheels sharing
+ *                             the slot): a small number in the token top-right
+ *                             corner, a child of .nr-wheel, drawn ONLY when the
+ *                             stack has more than one wheel (renderWheel omits it
+ *                             for a single wheel).
+ *   - .nr-wheel-stack-popup  the hover pop-up: a vertical column of one row per
+ *                            wheel in the stack, revealed when .nr-wheel is hovered
+ *                            (hidden by default).
+ *   - .nr-wheel-popup-row    one row of the pop-up: a single wheel token, in stack
+ *                            order — the top of the stack (order 0) at the top, the
+ *                            bottom (order n-1, the Favored-Chariot tie-break
+ *                            winner) at the bottom.
  *
  * A player's standing on a track is the triple (track, position, stack order).
  * The backend sends the SLOT (left/top, the track position, from
- * Hippodrome::trackPosition); the front end (renderWheel) fans each wheel out by a
- * small diagonal offset per stack order (STACK_STEP_X/Y in Game.js): wheel k is at
- * (slot.left + k * STEP_X, slot.top - k * STEP_Y), so a stack of up to 4 wheels
- * (every player at position 0 at game start) is fanned to the upper-right — the
- * top of the stack (order 0) on the slot, the deeper wheels peeking out — so every
- * wheel and its order are visible.
+ * Hippodrome::trackPosition); renderWheel draws only the top of the stack (order 0)
+ * as a token on the slot and builds the pop-up (one row per wheel in the stack,
+ * from gamedatas.wheels), so a stack of up to 4 wheels (every player at position 0
+ * at game start) is a single token that expands on hover. The pop-up shows the
+ * whole stack vertically (top of the stack first, bottom last); the token's title
+ * (native tooltip) re-states the colour ordering too.
  *
- * LAYERING (z-index): set inline per wheel by renderWheel as WHEEL_Z_BASE -
- * stack_order (the top of the stack, order 0, on top; each deeper wheel one
- * lower). WHEEL_Z_BASE (15) sits above the board's other layers (the chariots at
- * 5-7, the board at 1-10) and far below the hand-reveal popup (10000).
+ * LAYERING (z-index): the token is set inline by renderWheel as WHEEL_Z_BASE (15),
+ * above the board's other layers (the chariots at 5-7, the board at 1-10) and far
+ * below the hand-reveal popup (10000). On hover the token is lifted (z-index 100)
+ * and its pop-up sits above it (z-index 1000, above all board layers but still
+ * below the hand-reveal popup).
  *
  * POSITIONING: the backend sends the CENTER of the track position (left/top, % of
- * the board), and this rule centres the element on it via transform:
- * translate(-50%, -50%) (the wheel art is square, so background-size: contain keeps
- * it centred). This differs from the action tiles / Emperor figure (whose left/top
- * is the top-left corner); the wheels are centred because their board position is
- * a printed point (a slot), not a grid cell corner.
+ * the board), and .nr-wheel centres the token on it via transform: translate(-50%,
+ * -50%) (the wheel art is square, so background-size: contain keeps it centred).
+ * This differs from the action tiles / Emperor figure (whose left/top is the
+ * top-left corner); the wheels are centred because their board position is a
+ * printed point (a slot), not a grid cell corner.
  *
- * NOTE: the wheel size (WHEEL_SIZE %, mirrored here and as the WHEEL_SIZE const in
- * Game.js), the fan step (STACK_STEP_X/Y in Game.js) and the track positions (set
- * on the backend, Hippodrome::POSITION_X / TRACK_Y) are measured against the board
- * art and may need fine-tuning.
+ * NOTE: the wheel size (WHEEL_SIZE %, set inline by renderWheel; this rule is a
+ * fallback) and the track positions (set on the backend,
+ * Hippodrome::POSITION_X / TRACK_Y) are measured against the board art and may need
+ * fine-tuning.
  */
 
-/* One player wheel token (a race position on a track). */
+/* One player wheel token (a race position on a track) — the top of a stack. */
 .nr-wheel {
     position: absolute;
+    /* Fallback size for the token. renderWheel sets the width/height INLINE
+     * (WHEEL_SIZE in Game.js); this is only used if the inline value is absent.
+     * Must equal WHEEL_SIZE. */
     width: 2.5%;
     height: 2.5%;
-    /* Centre the wheel on its fanned slot point (left/top is the center). */
+    /* Centre the token on its slot (left/top is the center). */
     transform: translate(-50%, -50%);
     background-size: contain;
     background-position: center;
     background-repeat: no-repeat;
     pointer-events: auto;
     cursor: default;
-    /* z-index is set inline by renderWheel (WHEEL_Z_BASE - stack_order). */
+    /* z-index is set inline by renderWheel (WHEEL_Z_BASE); on hover the token is
+     * lifted and its pop-up shown (see .nr-wheel:hover below). */
 }
 
 /* The token art is selected by the player colour name (like the Patrician
@@ -1449,8 +1468,82 @@
 .nr-wheel[data-color="blue"]   { background-image: url('img/blue-wheel.png'); }
 .nr-wheel[data-color="pink"]   { background-image: url('img/pink-wheel.png'); }
 
+/* The stack count badge (how many wheels share this slot — i.e. how many players
+ * are tied on this position): a small number in the token's top-right corner, a
+ * CHILD of .nr-wheel (drawn inside it, like the coin/artisan count badges). The
+ * JS (renderWheel) renders it ONLY when the stack has more than one wheel — a
+ * single wheel needs no badge. Because the wheel art is an inscribed CIRCLE, the
+ * square token's corners are empty, so the badge sits in the top-right corner
+ * without covering the wheel. A FIXED px value (not a % of the token) so it does
+ * not balloon on the wide self board — like the coin / chariot count badges.
+ * pointer-events: none so it never steals the token's :hover (the pop-up). */
+.nr-wheel-count {
+    position: absolute;
+    /* Centre the badge on the token's top-right corner (the empty corner of the
+     * square box, since the art is a circle). */
+    top: 0;
+    right: 0;
+    transform: translate(50%, -50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 2px;
+    border-radius: 7px;
+    background: rgba(26, 22, 34, 0.9);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85), 0 1px 2px rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font: 700 10px/1 system-ui, sans-serif;
+    pointer-events: none;
+    z-index: 2;
+}
+
+/* The hover pop-up: a vertical column of the whole stack (one .nr-wheel-popup-row
+ * per wheel, in stack order — top of the stack first, bottom last), revealed when
+ * the token is hovered. Hidden by default; shown on :hover. Positioned just to the
+ * right of the token and centred on it vertically, so it reads as a list. z-index
+ * above all board layers, below the hand-reveal popup (10000). */
+.nr-wheel-stack-popup {
+    display: none;
+    position: absolute;
+    left: 115%;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 1000;
+    background: rgba(26, 22, 34, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 4px;
+    padding: 4px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
+}
+
+/* Shown on hover: a column of rows, top of the stack at the top, bottom last. */
+.nr-wheel:hover .nr-wheel-stack-popup {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+}
+
+/* One row of the pop-up: a single wheel token in the stack, in stack order. The
+ * art is selected by data-color (the same img/<name>-wheel.png as the board
+ * token). */
+.nr-wheel-popup-row {
+    width: 26px;
+    height: 26px;
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+}
+.nr-wheel-popup-row[data-color="purple"] { background-image: url('img/purple-wheel.png'); }
+.nr-wheel-popup-row[data-color="yellow"] { background-image: url('img/yellow-wheel.png'); }
+.nr-wheel-popup-row[data-color="blue"]   { background-image: url('img/blue-wheel.png'); }
+.nr-wheel-popup-row[data-color="pink"]   { background-image: url('img/pink-wheel.png'); }
+
 /* Hover: a faint lift so the wheel reads as interactive (later), on top of the
- * other wheels (above WHEEL_Z_BASE, below the popup). */
+ * other board layers (above WHEEL_Z_BASE, below the hand-reveal popup), and shows
+ * the stack pop-up (above). */
 .nr-wheel:hover {
     filter: brightness(1.08);
     z-index: 100;

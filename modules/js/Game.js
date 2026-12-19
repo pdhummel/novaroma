@@ -176,24 +176,27 @@
  * player has one wheel per track (3 tracks), all at position 0 at game start. A
  * player's standing on a track is the triple (track, position, stack_order):
  * stack_order 0 is the top of the stack, the highest is the bottom (the Favored
- * Chariot tie-break winner). The front end draws each wheel at its slot
- * (left/top, the track position) plus a small diagonal fan offset per stack
- * order (see setupWheels / renderWheel).
+ * Chariot tie-break winner). Only the TOP of each stack (stack_order 0) is drawn
+ * as a visible board token at its slot (left/top, the track position); the deeper
+ * wheels are revealed in that token's hover pop-up (see setupWheels / renderWheel).
+ *
+ * NOTE the key names are SNAKE_CASE to match the backend (Game::getWheelsState):
+ * the FE reads wheel.player_id and wheel.stack_order (NOT camelCase).
  *
  * @typedef {Object} HippodromeWheel
- * @property {string} id         DOM id, e.g. "wheel-1-red"
- * @property {number} playerId   the owning player id (the wheel is player+track)
- * @property {string} color      the player colour (hex, e.g. "800080"; selects
+ * @property {string} id          DOM id, e.g. "wheel-1-red"
+ * @property {number} player_id   the owning player id (the wheel is player+track)
+ * @property {string} color       the player colour (hex, e.g. "800080"; selects
  *                               the token art img/<name>-wheel.png via the
  *                               playerBoardName hex->name map)
- * @property {string} track      the track (red / blue / white)
- * @property {number} position   the position on the track (0-7, 0 = start)
- * @property {number} stackOrder the order in the stack at the position
+ * @property {string} track       the track (red / blue / white)
+ * @property {number} position    the position on the track (0-7, 0 = start)
+ * @property {number} stack_order the order in the stack at the position
  *                               (0 = top; the highest is the bottom)
- * @property {number} left       slot X position, % of board (the fan offset is
- *                               applied on top of this)
- * @property {number} top        slot Y position, % of board (the fan offset is
- *                               applied on top of this)
+ * @property {number} left        slot X position, % of board (the token is drawn
+ *                               on this; the CSS centres it via translate(-50%,-50%))
+ * @property {number} top         slot Y position, % of board (the token is drawn
+ *                               on this; the CSS centres it via translate(-50%,-50%))
  */
 /**
  * @typedef {Gamedatas<NovaRomaPlayer> & {
@@ -1363,26 +1366,18 @@ class ProduceAction extends ActionStateBase {
 const CHARIOT_SIZE = 3.0;
 
 // The size of a wheel token (a player's race position on a track), in % of the
-// board. This MUST match the width/height of .nr-wheel in novaroma.css. Measured
-// to sit just inside the ~2.8% printed track slots (smaller than the chariots) so
-// a fanned stack of up to 4 wheels still reads clearly.
+// board. Only the TOP wheel of each stack (stack order 0) is a visible board
+// token; the deeper wheels (order 1..) are revealed in that token's hover pop-up
+// (renderWheel / .nr-wheel-stack-popup in novaroma.css), so a stack of up to 4
+// wheels (every player at position 0 at game start) is a single token that
+// expands on hover. This MUST match the width/height of .nr-wheel in novaroma.css.
 const WHEEL_SIZE = 2.5;
 
-// The diagonal fan step (in % of the board) by which each wheel in a stack is
-// offset from the one below it, per stack order: wheel k is drawn at
-// (slot.left + k * STACK_STEP_X, slot.top - k * STACK_STEP_Y). A small up-right
-// diagonal keeps a stack of up to 4 wheels within one position's width while
-// making every wheel (and its order) visible — the top of the stack (order 0)
-// sits on the slot, the deeper wheels peek out to the upper-right. This MUST
-// match the fan offset described in the .nr-wheel docs (novaroma.css).
-const STACK_STEP_X = 0.6;
-const STACK_STEP_Y = 0.6;
-
-// The base z-index of a wheel: the top of the stack (order 0) is drawn on top
-// (z-index WHEEL_Z_BASE) and each deeper wheel one lower (WHEEL_Z_BASE - order),
-// so a fanned stack reads correctly. Above the board's other layers (the
-// chariots at 5-7, the board at 1-10) and far below the hand-reveal popup
-// (10000).
+// The z-index of a wheel token: above the board's other layers (the chariots at
+// 5-7, the board at 1-10) and far below the hand-reveal popup (10000). Each slot
+// has a single visible token (the top of the stack), so a single z-index
+// suffices; on hover the token is lifted (and its pop-up sits above it — see
+// .nr-wheel-stack-popup in novaroma.css).
 const WHEEL_Z_BASE = 15;
 
 export class Game {
@@ -2906,16 +2901,15 @@ export class Game {
      * like the chariots (setupHippodrome): drawn once in setup() and, later, kept
      * in sync live by the Race action's "wheelMoved" notification.
      *
-     * Each wheel is a player's standing on one track — the triple (track,
-     * position, stack order). The backend (getWheelsState) sends each wheel's slot
-     * (left/top, the track position from Hippodrome::trackPosition) and its stack
-     * order (0 = top of the stack). This renderer draws each wheel at its slot,
-     * fanned out by a small diagonal offset per stack order (STACK_STEP_X/Y), so a
-     * stack of up to 4 wheels (every player at position 0 at game start) is fanned
-     * out: every wheel is visible and its order reads by its place in the fan — the
-     * top of the stack (order 0) on the slot, the deeper wheels peeking out to the
-     * upper-right. The CSS centres each wheel on its fanned point and selects the
-     * art by the player colour (data-color -> img/<name>-wheel.png).
+     * A player's standing on a track is the triple (track, position, stack order).
+     * The backend (getWheelsState) sends each wheel's slot (left/top, the track
+     * position from Hippodrome::trackPosition) and its stack order (0 = top of the
+     * stack). Only the TOP wheel of each stack (order 0) is drawn as a visible
+     * board token at its slot; the deeper wheels (order 1..) are revealed in that
+     * token's hover pop-up (renderWheel), so a stack of up to 4 wheels (every
+     * player at position 0 at game start) is a single token that expands on hover.
+     * The CSS centres the token on its slot and selects the art by the player
+     * colour (data-color -> img/<name>-wheel.png).
      *
      * Idempotent: the previously rendered wheel elements are removed first, so a
      * setup re-run (or a later "wheelMoved" notification) does not leave a stale
@@ -2938,71 +2932,140 @@ export class Game {
             return;
         }
 
-        // Draw every wheel. The backend order (track, position, stack_order)
-        // already groups a stack (top first); the per-wheel element id is unique
-        // and the z-index + the fan offset do the layering, so DOM order does not
-        // affect the result.
+        // Render every wheel; renderWheel draws only the TOP of each stack (stack
+        // order 0, snake_case 'stack_order' from the backend) as a visible token
+        // and no-ops the deeper wheels (they are shown in the top wheel's hover
+        // pop-up). Filtering here instead of relying on the backend's row order
+        // keeps the render correct regardless of how the rows are ordered.
         for (const wheel of wheels) {
             this.renderWheel(wheel);
         }
     }
 
     /**
-     * Render one wheel token (a player's race position) at its track slot, fanned
-     * out by its stack order. left/top is the CENTER of the track position (the
-     * slot, from the backend); the wheel is drawn at
-     * (left + stackOrder * STACK_STEP_X, top - stackOrder * STACK_STEP_Y), so a
-     * stack fans to the upper-right with the top of the stack (order 0) on the
-     * slot. The CSS centres the wheel on that point (transform: translate(-50%,
+     * Render the TOP wheel of a stack (the only visible board token for that
+     * stack) at its track slot, with a hover pop-up that reveals the whole stack.
+     * left/top is the CENTER of the track position (the slot, from the backend);
+     * the token is drawn there and the CSS centres it (transform: translate(-50%,
      * -50%)) and selects the art by the player colour name (data-color ->
      * img/<name>-wheel.png; the player's hex colour is resolved to its name via
      * playerBoardName, the same map as the player board / Patrician).
      *
-     * The z-index puts the top of the stack (order 0) on top (WHEEL_Z_BASE) and
-     * each deeper wheel one lower (WHEEL_Z_BASE - stackOrder), so the fan reads
-     * correctly.
+     * The pop-up (a child, .nr-wheel-stack-popup) is a vertical column of one row
+     * per wheel in the stack, in stack order — the top of the stack (order 0) at
+     * the top, the bottom (order n-1, the Favored-Chariot tie-break winner) at the
+     * bottom — revealed on hover (CSS .nr-wheel:hover .nr-wheel-stack-popup). It is
+     * built here from gamedatas.wheels (every wheel on this track+position, sorted
+     * by stack order) so it always matches the model. The token's own title (the
+     * native tooltip) re-states the colour ordering too.
      *
-     * @param {HippodromeWheel} wheel the wheel to render
-     * @returns {HTMLElement|null} the wheel element (null if the board is absent)
+     * Only the top of the stack (order 0) is drawn as a board token; a non-top
+     * wheel is a no-op here (it is shown in the top wheel's pop-up instead), so a
+     * stack of up to 4 wheels (every player at position 0 at game start) is a
+     * single token that expands on hover.
+     *
+     * @param {HippodromeWheel} wheel the (top) wheel to render
+     * @returns {HTMLElement|null} the wheel element (null if the board is absent or
+     *   the wheel is not the top of its stack)
      */
     renderWheel(wheel) {
         const board = document.getElementById('nr-board');
         if (!board) {
             return null;
         }
+
+        // Only the top of the stack (order 0) is a visible token; a deeper wheel
+        // is shown in the top wheel's pop-up, so it is a no-op here. Remove any
+        // stale element with this id first (idempotent) and return.
+        const order = Number(wheel.stack_order) || 0;
+        if (order !== 0) {
+            document.getElementById(wheel.id)?.remove();
+            return null;
+        }
+
         // Idempotent: remove any previously rendered element with this id.
         document.getElementById(wheel.id)?.remove();
 
         // The player colour NAME (from the hex), used both for the art (the CSS
         // map) and the hover text — like the Patrician.
         const colorName = Game.playerBoardName(wheel.color);
-        const order = Number(wheel.stackOrder) || 0;
 
-        // The fan offset per stack order: the top of the stack (order 0) sits on
-        // the slot; each deeper wheel is offset up-and-to-the-right. Round to 2
-        // decimals so the DOM carries clean values (the offset is a float product,
-        // e.g. 10.69 + 0.6 would otherwise be 11.290000000000001).
+        // The whole stack on this (track, position), in stack order (top of the
+        // stack first): every wheel here, sorted by stack order. Drives the pop-up
+        // (one row per wheel) and the hover text (the colour ordering, re-stated).
+        const stack = (this.gamedatas && this.gamedatas.wheels) || [];
+        const stackWheels = stack
+            .filter((w) => String(w.track) === String(wheel.track)
+                && Number(w.position) === Number(wheel.position))
+            .sort((a, b) => (Number(a.stack_order) || 0) - (Number(b.stack_order) || 0));
+        const colorOrder = stackWheels.map((w) => Game.playerBoardName(w.color));
+
+        // Round to 2 decimals so the DOM carries clean values (left/top can be
+        // floats from the backend).
         const round2 = (x) => Math.round(x * 100) / 100;
-        const left = round2(Number(wheel.left) + order * STACK_STEP_X);
-        const topY = round2(Number(wheel.top) - order * STACK_STEP_Y);
+        const left = round2(Number(wheel.left));
+        const topY = round2(Number(wheel.top));
 
         const el = document.createElement('div');
         el.id = wheel.id;
         el.className = 'nr-wheel';
-        el.dataset.playerId = String(wheel.playerId);
+        el.dataset.playerId = String(wheel.player_id);
         el.dataset.color = colorName;
         el.dataset.track = wheel.track;
         el.dataset.position = String(wheel.position);
         el.dataset.stackOrder = String(order);
-        // The top of the stack (order 0) is drawn on top (highest z-index); each
-        // deeper wheel (higher order) sits behind it.
-        el.style.zIndex = String(WHEEL_Z_BASE - order);
-        el.title = `${colorName} wheel · ${wheel.track} track · position ${wheel.position} · stack order ${order} (0 = top of the stack)`;
+        el.dataset.stackCount = String(stackWheels.length);
+        el.style.zIndex = String(WHEEL_Z_BASE);
+        // The size is set inline (WHEEL_SIZE); the .nr-wheel width/height in CSS is
+        // only a fallback.
+        el.style.width = `${WHEEL_SIZE}%`;
+        el.style.height = `${WHEEL_SIZE}%`;
+        // The native tooltip re-states the whole stack's colour ordering
+        // (top -> bottom); the pop-up shows it visually on hover.
+        el.title = `${colorName} wheel · ${wheel.track} track · position ${wheel.position} · ${stackWheels.length} in stack (top→bottom: ${colorOrder.join(' → ')})`;
 
         // Position on the track slot (the CSS centres the element on this center
         // point via transform: translate(-50%, -50%)).
         el.style.left = `${left}%`;
         el.style.top = `${topY}%`;
+
+        // The hover pop-up: a vertical column of one row per wheel in the stack, in
+        // stack order (top of the stack at the top, bottom at the bottom). Hidden by
+        // CSS, revealed on :hover (see .nr-wheel-stack-popup in novaroma.css). Each
+        // row shows the wheel's art (data-color) and a title naming it and its place
+        // in the stack.
+        const popup = document.createElement('div');
+        popup.className = 'nr-wheel-stack-popup';
+        for (let i = 0; i < stackWheels.length; i++) {
+            const w = stackWheels[i];
+            const wOrder = Number(w.stack_order) || 0;
+            const wColor = Game.playerBoardName(w.color);
+            const place = wOrder === 0 ? 'top of stack'
+                : (wOrder === stackWheels.length - 1 ? 'bottom of stack' : `order ${wOrder}`);
+            const row = document.createElement('div');
+            row.className = 'nr-wheel-popup-row';
+            row.dataset.color = wColor;
+            row.dataset.playerId = String(w.player_id);
+            row.dataset.stackOrder = String(wOrder);
+            row.title = `${wColor} wheel · ${w.track} track · ${place}`;
+            popup.appendChild(row);
+        }
+        el.appendChild(popup);
+
+        // The stack count badge (how many wheels share this slot — i.e. how many
+        // players are tied on this position): a small number in the token's
+        // top-right corner, present ONLY when the stack has more than one wheel (a
+        // single wheel needs no badge). It lets the player see at a glance that this
+        // position is shared, before hovering to reveal the full stack. A child of
+        // the token (like the coin / artisan count badges); pointer-events: none in
+        // CSS so it never steals the token's :hover (the pop-up).
+        if (stackWheels.length > 1) {
+            const badge = document.createElement('span');
+            badge.className = 'nr-wheel-count';
+            badge.textContent = String(stackWheels.length);
+            badge.title = `${stackWheels.length} wheels on this position (hover to reveal the stack)`;
+            el.appendChild(badge);
+        }
 
         board.appendChild(el);
         return el;
