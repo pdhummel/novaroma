@@ -18,10 +18,19 @@
  *     step (one track once); power 2 -> 2 steps (one track twice, OR two tracks
  *     once each). The advance buttons are enabled only while steps remain; at 0
  *     the last advance throws and End Action is the only completion.
+ *   - actSpendArtisanForStep (rulebook p.12 step 2): spend 1 available Artisan
+ *     for an extra step (the `race_steps_bonus` flag raises the step budget, which
+ *     the player then spends via actAdvanceWheel — the bonus step can go to any
+ *     track). Repeatable while Artisans remain; guarded (requireRaceActive);
+ *     rejected with no Artisans. As a non-forfeit sub-action it marks the action
+ *     taken (Forfeit closes, End Action opens) and emits "resourcesChanged" (the
+ *     spent Artisan, the board redraw) + "raceChanged" (the raised stepsRemaining
+ *     + the new Artisan count).
  *   - The two completions (inherited from ActionStateBase) are mutually exclusive
  *     (rulebook p.7: forfeit OR take sub-actions, not both): Forfeit (actForfeit)
- *     while no advance has been taken; End Action (actFinish) once at least one
- *     has. The "raceChanged" notification carries the `subactionTaken` gate.
+ *     while no advance OR Artisan-spend has been taken; End Action (actFinish)
+ *     once at least one has. The "raceChanged" notification carries the
+ *     `subactionTaken` gate.
  *   - All sub-actions are guarded (requireRaceActive) and throw when the active
  *     action is not the Race action; an unknown track throws.
  *   - Game::advanceWheel persists the moved wheel (an hippodrome_wheel UPDATE) and
@@ -537,6 +546,7 @@ namespace {
             'achievement_claimed'  => 0,
             'trade_coins_gained'   => 0,
             'race_steps_advanced'  => 0,
+            'race_steps_bonus'     => 0,
             'action_subaction_taken' => 0,
         ]);
     }
@@ -949,6 +959,171 @@ namespace {
     // Unknown track / a player with no wheel on the track throw.
     assert_throws(static fn () => Hippodrome::advanceWheel([], 1, 'green'), 'advanceWheel of an unknown track throws', $failures, $checks);
     assert_throws(static fn () => Hippodrome::advanceWheel($wheels, 9, 'red'), 'advanceWheel for a player with no wheel on the track throws', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 12. getArgs carries the available Artisans (the "Spend Artisan (+1 step)"
+    //     button gate); stepsRemaining is still the power before any spend.
+    // -----------------------------------------------------------------------
+    echo "\n[12] RaceAction::getArgs carries the available Artisans\n";
+
+    $g = make_game();
+    Table::$playerResources = [1 => ['coins' => 0, 'artisans' => 2]];
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    $args = (new RaceAction($g))->getArgs();
+    assert_true($args['artisans'] === 2, 'getArgs carries the available Artisans (2)', $failures, $checks);
+    assert_true($args['stepsRemaining'] === 1, 'getArgs: stepsRemaining is the power before any Artisan spend (power 1 -> 1)', $failures, $checks);
+    assert_true($args['subactionTaken'] === false, 'getArgs: no sub-action taken yet', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 13. actSpendArtisanForStep spends one Artisan (2 -> 1), raises the step
+    //     budget by one (race_steps_bonus), marks the sub-action taken (Forfeit
+    //     closes, End Action opens), and emits resourcesChanged + raceChanged.
+    // -----------------------------------------------------------------------
+    echo "\n[13] actSpendArtisanForStep spends an Artisan for an extra step\n";
+
+    $g = make_game();
+    Table::$playerResources = [1 => ['coins' => 0, 'artisans' => 2]];
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+
+    // Before: 2 Artisans, 1 step remaining (the power), no sub-action taken.
+    assert_true((int) $g->getArtisans(1) === 2, 'the player starts with 2 available Artisans', $failures, $checks);
+    assert_true((new RaceAction($g))->getArgs()['stepsRemaining'] === 1, 'before the spend: 1 step remaining (the power)', $failures, $checks);
+    assert_true(!$g->hasActionSubActionTaken(), 'before the spend: no sub-action taken', $failures, $checks);
+
+    (new RaceAction($g))->actSpendArtisanForStep(1);
+
+    // The Artisan is spent (2 -> 1) and the step budget is raised by one.
+    assert_true((int) $g->getArtisans(1) === 1, 'actSpendArtisanForStep spends one Artisan (2 -> 1)', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['race_steps_bonus'] ?? 0) === 1, 'actSpendArtisanForStep records one bonus step (race_steps_bonus = 1)', $failures, $checks);
+    assert_true((new RaceAction($g))->getArgs()['stepsRemaining'] === 2, 'after the spend: 2 steps remaining (power 1 + bonus 1)', $failures, $checks);
+
+    // A (non-forfeit) sub-action has been taken: the Forfeit / End-Action gate
+    // flips (Forfeit closes, End Action opens).
+    assert_true($g->hasActionSubActionTaken(), 'actSpendArtisanForStep marks a sub-action taken', $failures, $checks);
+    assert_throws(static fn () => (new RaceAction($g))->actForfeit(1),
+        'Forfeit is rejected once an Artisan has been spent (a sub-action)', $failures, $checks);
+
+    // The "resourcesChanged" notification: the player's fresh board row (the spent
+    // Artisan) + the log keys (player_id + player_name, so the message names the
+    // player).
+    $resourcesChanged = find_notify($g, 'resourcesChanged');
+    assert_true($resourcesChanged !== null, 'actSpendArtisanForStep emits resourcesChanged (board redraw)', $failures, $checks);
+    assert_true((int) ($resourcesChanged[1]['artisans'] ?? -1) === 1, 'resourcesChanged carries the spent Artisan count (2 -> 1)', $failures, $checks);
+    assert_true(array_key_exists('player_id', $resourcesChanged[1]) && array_key_exists('player_name', $resourcesChanged[1]),
+        'resourcesChanged carries the log keys (player_id + player_name)', $failures, $checks);
+
+    // The "raceChanged" notification: the raised stepsRemaining, the new Artisan
+    // count (the button re-gate) and the flipped sub-action gate.
+    $raceChanged = find_notify($g, 'raceChanged');
+    assert_true($raceChanged !== null, 'actSpendArtisanForStep emits raceChanged (button re-render)', $failures, $checks);
+    assert_true((int) ($raceChanged[1]['stepsRemaining'] ?? -1) === 2, 'raceChanged re-checks stepsRemaining (2 after the spend)', $failures, $checks);
+    assert_true((int) ($raceChanged[1]['artisans'] ?? -1) === 1, 'raceChanged carries the new Artisan count (2 -> 1, the button re-gate)', $failures, $checks);
+    assert_true(($raceChanged[1]['subactionTaken'] ?? false) === true, 'raceChanged carries subactionTaken = true after the Artisan spend', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 14. The Artisan bonus is repeatable (one Artisan per step) and its steps
+    //     can be advanced (power 2 + 2 Artisans = 4 steps; advance 2 -> 2 remain).
+    // -----------------------------------------------------------------------
+    echo "\n[14] the Artisan bonus is repeatable and its steps can be advanced\n";
+
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'artisans' => 3]];
+    make_race_turn($g, true); // power 2
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+
+    // Spend 2 Artisans (3 -> 1): the step budget rises by 2 (power 2 + bonus 2 =
+    // 4 steps).
+    (new RaceAction($g))->actSpendArtisanForStep(1);
+    (new RaceAction($g))->actSpendArtisanForStep(1);
+    assert_true((int) $g->getArtisans(1) === 1, 'two Artisans are spent (3 -> 1)', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['race_steps_bonus'] ?? 0) === 2, 'two bonus steps are recorded (race_steps_bonus = 2)', $failures, $checks);
+    assert_true((new RaceAction($g))->getArgs()['stepsRemaining'] === 4, 'stepsRemaining is power 2 + bonus 2 = 4', $failures, $checks);
+
+    // Now advance with the (bonus) steps: red 0 -> 1 -> 2 (two of the four steps).
+    (new RaceAction($g))->actAdvanceWheel('red', 1);
+    (new RaceAction($g))->actAdvanceWheel('red', 1);
+    assert_true(wheel_at($g->getWheelsState(), 1, 'red')[0] === 2, 'the bonus steps advance the red track (0 -> 2)', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['race_steps_advanced'] ?? 0) === 2, 'two steps are advanced (race_steps_advanced = 2)', $failures, $checks);
+    assert_true((new RaceAction($g))->getArgs()['stepsRemaining'] === 2, 'stepsRemaining is 4 - 2 advanced = 2', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 15. actSpendArtisanForStep is guarded: rejected with no available Artisans
+    //     (and it takes no sub-action / records no bonus) and rejected when the
+    //     Race action is not the active one.
+    // -----------------------------------------------------------------------
+    echo "\n[15] actSpendArtisanForStep is guarded (no Artisans; active action)\n";
+
+    // No available Artisans: rejected; the step budget is unchanged and no
+    // sub-action is taken (Forfeit is still available).
+    $g = make_game();
+    Table::$playerResources = [1 => ['coins' => 0, 'artisans' => 0]];
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    assert_throws(static fn () => (new RaceAction($g))->actSpendArtisanForStep(1),
+        'actSpendArtisanForStep is rejected with no available Artisans', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['race_steps_bonus'] ?? 0) === 0, 'a rejected Artisan spend records no bonus step', $failures, $checks);
+    assert_true(!$g->hasActionSubActionTaken(), 'a rejected Artisan spend takes no sub-action (Forfeit still available)', $failures, $checks);
+
+    // The Race action is not the active one: rejected (a turn in which TRADE
+    // (slot 6, row 2) is the active action, not the Race).
+    $g = make_game();
+    Table::$playerResources = [1 => ['coins' => 0, 'artisans' => 2]];
+    Table::$forumAction = canonicalForum();
+    $g->placePatrician(1, 0, 2); // column 0 (recruit), row 2 (trade)
+    $g->setCurrentTurn([
+        'player_id'            => 1,
+        'patrician_col'        => 0,
+        'patrician_row'        => 2,
+        'col_action_id_str'    => 'action-recruit',
+        'col_action_status'    => Game::TURN_ACTION_PENDING,
+        'row_action_id_str'    => 'action-trade',
+        'row_action_status'    => Game::TURN_ACTION_PENDING,
+        'active_action_id_str' => null,
+        'achievement_claimed'  => 0,
+        'trade_coins_gained'   => 0,
+        'race_steps_advanced'  => 0,
+        'race_steps_bonus'     => 0,
+        'action_subaction_taken' => 0,
+    ]);
+    (new ForumTurn($g))->actPerformAction('action-trade', 1); // TRADE is active
+    assert_throws(static fn () => (new RaceAction($g))->actSpendArtisanForStep(1),
+        'actSpendArtisanForStep is rejected when another action (trade) is active', $failures, $checks);
+    assert_true((int) $g->getArtisans(1) === 2, 'a rejected Artisan spend does not spend an Artisan', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 16. A fresh turn (ForumTurn::onEnteringState -> newTurn) carries the
+    //     race_steps_bonus flag, reset to 0 (it lives in the current turn).
+    // -----------------------------------------------------------------------
+    echo "\n[16] a fresh turn resets the Artisan-bonus flag\n";
+
+    $g = make_game();
+    (new ForumTurn($g))->onEnteringState(1);
+    $turn = $g->getCurrentTurn();
+    assert_true(array_key_exists('race_steps_bonus', $turn), 'a fresh turn carries the race_steps_bonus flag', $failures, $checks);
+    assert_true($turn['race_steps_bonus'] === 0, 'a fresh turn starts with the Artisan-bonus flag reset (0)', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 17. After an Artisan spend the action is completed via End Action
+    //     (actFinish); Forfeit is closed.
+    // -----------------------------------------------------------------------
+    echo "\n[17] after an Artisan spend the action completes via End Action\n";
+
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'artisans' => 1]];
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    (new RaceAction($g))->actSpendArtisanForStep(1);
+    // Forfeit is closed (a sub-action was taken); End Action is available.
+    assert_throws(static fn () => (new RaceAction($g))->actForfeit(1),
+        'Forfeit is closed after an Artisan spend', $failures, $checks);
+    $next = (new RaceAction($g))->actFinish(1);
+    assert_true($next === ForumTurn::class, 'actFinish (End Action) returns ForumTurn after an Artisan spend', $failures, $checks);
+    assert_true($g->getCurrentTurn()['row_action_status'] === Game::TURN_ACTION_PERFORMED, 'actFinish marks the Race action performed', $failures, $checks);
+    assert_true($g->getActiveAction() === null, 'actFinish clears the active action', $failures, $checks);
 
     // -----------------------------------------------------------------------
     // Summary

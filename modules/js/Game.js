@@ -1373,7 +1373,7 @@ class BuildAction extends ActionStateBase {
 }
 
 /**
- * Race action (rulebook p.12, the core advance mechanic).
+ * Race action (rulebook p.12).
  *
  * The active player advances their Hippodrome wheel tokens by the action's power
  * (rulebook p.7): each power is one step, splittable across the 3 tracks. A
@@ -1381,26 +1381,40 @@ class BuildAction extends ActionStateBase {
  * gives 2 steps (advance one track twice, or two tracks once each). Each
  * "Advance <track>" button moves that track's wheel one step toward the finish
  * (stacking on occupied positions — the backend recomputes the stack), consuming
- * one of the `stepsRemaining` (power minus the steps already advanced this
- * action). The steps remaining are shown in the status-bar title ("N steps
- * remaining") and the log; the advance buttons are enabled only while > 0.
+ * one of the `stepsRemaining` (the power plus the Artisan-bonus steps minus the
+ * steps already advanced this action). The steps remaining are shown in the
+ * status-bar title ("N steps remaining") and the log; the advance buttons are
+ * enabled only while > 0.
  *
- * Each advance is an in-state action (no state transition), so the status-bar
- * buttons + title are re-rendered by the "raceChanged" notification (NOT
- * onEnteringState), and the board wheels by the "wheelMoved" notification. The two
- * completions from the base are mutually exclusive (rulebook p.7: forfeit OR take
- * sub-actions, not both): Forfeit (actForfeit) while no advance has been taken,
- * End Action (actFinish) once at least one has (or all steps are spent).
+ * In addition to the power steps the player may, any number of times while they
+ * hold available Artisans (the `artisans` gate), spend one for an extra step
+ * ("Spend Artisan (+1 step)" → actSpendArtisanForStep, rulebook p.12 step 2:
+ * "discard 1 Artisan from the Available Artisan Area to advance 1 extra space —
+ * they become charioteers"): the backend removes one Artisan from the board and
+ * raises the step budget, which the player then spends with the advance buttons.
+ * The button is enabled only while `artisans` > 0 and re-gates after each spend.
  *
- * The line-crossing horse cost, the golden-wheel reward and the optional
- * Artisan-for-+1-space (p.12) are later steps.
+ * Each sub-action (advance or Artisan-spend) is an in-state action (no state
+ * transition), so the status-bar buttons + title are re-rendered by the
+ * "raceChanged" notification (NOT onEnteringState); the board wheels by the
+ * "wheelMoved" notification (an advance) and the player board by the
+ * "resourcesChanged" notification (an Artisan-spend). The two completions from the
+ * base are mutually exclusive (rulebook p.7: forfeit OR take sub-actions, not
+ * both): Forfeit (actForfeit) while no advance OR Artisan-spend has been taken,
+ * End Action (actFinish) once at least one has.
+ *
+ * The line-crossing horse cost and the golden-wheel reward are later steps (p.12).
  */
 class RaceAction extends ActionStateBase {
     /** The action's power (rulebook p.7), from getArgs / raceChanged. */
     _power = null;
-    /** The steps not yet advanced this action (power minus advanced); gates the
-     *  advance buttons (> 0) and the title's "N steps remaining". */
+    /** The steps not yet spent this action (the power plus the Artisan-bonus
+     *  steps minus the steps advanced); gates the advance buttons (> 0) and the
+     *  title's "N steps remaining". */
     _stepsRemaining = 0;
+    /** The player's available Artisans (the "Spend Artisan (+1 step)" button is
+     *  enabled while > 0); from getArgs / raceChanged. */
+    _artisans = 0;
 
     actionLabel() {
         return 'Race';
@@ -1412,7 +1426,7 @@ class RaceAction extends ActionStateBase {
      * remaining) and render the buttons. Overrides the base onEnteringState (which
      * sets a plain "<name> (<power>) action" title) to show the steps remaining.
      *
-     * @param {ActionSubStateArgs & {stepsRemaining: number}} args
+     * @param {ActionSubStateArgs & {stepsRemaining: number, artisans: number}} args
      * @param {boolean} isCurrentPlayerActive
      */
     onEnteringState(args, isCurrentPlayerActive) {
@@ -1425,9 +1439,10 @@ class RaceAction extends ActionStateBase {
     /**
      * Render the Race sub-state's controls in the top status bar: the three
      * "Advance <track>" buttons (one per track, red / blue / white top-to-bottom),
-     * each enabled while steps remain, then the single completion — Forfeit or End
-     * Action, mutually exclusive (the `_subactionTaken` gate). Shown only to the
-     * active player.
+     * each enabled while steps remain; the "Spend Artisan (+1 step)" button
+     * (enabled while the player holds available Artisans, independent of the steps
+     * remaining); then the single completion — Forfeit or End Action, mutually
+     * exclusive (the `_subactionTaken` gate). Shown only to the active player.
      *
      * @param {boolean} isCurrentPlayerActive
      */
@@ -1450,9 +1465,18 @@ class RaceAction extends ActionStateBase {
             }
         }
 
-        // 2/3. The completion is mutually exclusive (rulebook p.7: forfeit OR take
-        //       sub-actions, not both): Forfeit is shown only while no advance has
-        //       been taken, End Action only once one has (or all steps are spent).
+        // 2. "Spend Artisan (+1 step)": spend one available Artisan for an extra
+        //    step (actSpendArtisanForStep, rulebook p.12 step 2). Enabled while
+        //    the player holds available Artisans — independent of stepsRemaining
+        //    (spending an Artisan can buy a step even after the power is spent).
+        if (this._artisans > 0) {
+            this.bga.statusBar.addActionButton(_('Spend Artisan (+1 step)'), () => this.onSpendArtisan());
+        }
+
+        // 3/4. The completion is mutually exclusive (rulebook p.7: forfeit OR take
+        //       sub-actions, not both): Forfeit is shown only while no advance OR
+        //       Artisan-spend has been taken, End Action only once one has (or all
+        //       steps are spent).
         if (!this._subactionTaken) {
             this.bga.statusBar.addActionButton(_('Forfeit'), () => this.onForfeit());
         } else {
@@ -1472,14 +1496,26 @@ class RaceAction extends ActionStateBase {
     }
 
     /**
+     * Spend one available Artisan for an extra step (actSpendArtisanForStep,
+     * rulebook p.12 step 2). On success the "resourcesChanged" / "raceChanged"
+     * notifications redraw the player board (the spent Artisan) and re-render the
+     * buttons + title (the extra step raises stepsRemaining; the button re-gates on
+     * the new Artisan count; Forfeit closes, End Action opens).
+     */
+    onSpendArtisan() {
+        this.bga.actions.performAction('actSpendArtisanForStep', {}).then(() => {});
+    }
+
+    /**
      * Parse the Race button gates from an args object (getArgs / the
      * "raceChanged" notification). Shared by onEnteringState and notif_raceChanged.
      *
-     * @param {{power: number|null, stepsRemaining: number}} args
+     * @param {{power: number|null, stepsRemaining: number, artisans: number}} args
      */
     _applyRaceArgs(args) {
         this._power = args.power == null ? null : Number(args.power);
         this._stepsRemaining = Number(args.stepsRemaining) || 0;
+        this._artisans = Number(args.artisans) || 0;
     }
 
     /**
@@ -3585,16 +3621,18 @@ export class Game {
     }
 
     /**
-     * Handle the "raceChanged" notification: a Race advance (an in-state action)
-     * re-sends the action gates (power / stepsRemaining / subactionTaken), so
-     * re-render the status-bar buttons + title — a spent step shrinks
-     * stepsRemaining (the advance buttons vanish once it hits 0) and the Forfeit /
-     * End-Action switch flips the moment the first advance is taken (Forfeit
-     * closes, End Action opens). The board wheels are redrawn separately by the
-     * "wheelMoved" notification. Shown only to the acting player (a spectator
-     * re-renders nothing).
+     * Handle the "raceChanged" notification: a Race sub-action (an advance OR an
+     * Artisan-spend, both in-state) re-sends the action gates (power /
+     * stepsRemaining / artisans / subactionTaken), so re-render the status-bar
+     * buttons + title — a spent step shrinks stepsRemaining (the advance buttons
+     * vanish once it hits 0), a spent Artisan raises it (and the "Spend Artisan"
+     * button re-gates on the new artisan count), and the Forfeit / End-Action
+     * switch flips the moment the first sub-action is taken (Forfeit closes, End
+     * Action opens). The board wheels are redrawn separately by the "wheelMoved"
+     * notification; the player board (an Artisan-spend) by "resourcesChanged".
+     * Shown only to the acting player (a spectator re-renders nothing).
      *
-     * @param {{playerId: number, power: number|null, stepsRemaining: number, subactionTaken: boolean}} args
+     * @param {{playerId: number, power: number|null, stepsRemaining: number, artisans: number, subactionTaken: boolean}} args
      */
     async notif_raceChanged(args) {
         // The buttons + title are shown only to the acting player (the one whose

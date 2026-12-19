@@ -346,11 +346,18 @@ class ForumTurn extends GameState
             // so Trade can run at most once per turn and the flag is per-turn;
             // TradeAction reads/writes it (actGainCoins, "gained" gate).
             'trade_coins_gained'  => 0,
-            // The steps already advanced this turn's Race action (0..power). The
-            // steps remaining are `power - race_steps_advanced`; TradeAction /
-            // RaceAction read/write it (actAdvanceWheel spends one step). Reset
-            // per turn so a fresh turn re-opens the Race's steps.
+            // The steps already advanced this turn's Race action (0..power +
+            // bonus). The steps remaining are `power + race_steps_bonus -
+            // race_steps_advanced`; RaceAction read/write it (actAdvanceWheel
+            // spends one step). Reset per turn so a fresh turn re-opens the
+            // Race's steps.
             'race_steps_advanced' => 0,
+            // The extra steps bought this turn's Race action by spending
+            // available Artisans (0..available Artisans): one Artisan per extra
+            // step (rulebook p.12 step 2). Added to the power in
+            // raceStepsRemaining; RaceAction read/write it (actSpendArtisanForStep
+            // adds one). Reset per turn so a fresh turn re-opens the bonus.
+            'race_steps_bonus' => 0,
         ];
     }
 
