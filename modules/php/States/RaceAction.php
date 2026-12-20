@@ -65,9 +65,21 @@ use Bga\Games\NovaRoma\Hippodrome;
  * of truth). A player cannot take a step they cannot afford (the advance is
  * rejected, the wheel does not move and no step is spent); a step taken deducts
  * its Horses from the player's board (the "resourcesChanged" notification redraws
- * it). The golden-wheel reward (take a set-aside Achievement token or +1
- * Influence) is a later step; a wheel at the finish stays put here (the step is
- * still consumed).
+ * it). A wheel at the finish stays put here (the step is still consumed).
+ *
+ * The golden-wheel reward is implemented (p.12): when a wheel LANDS on step 4 or
+ * step 6 (0-based positions 3 or 5 — Hippodrome::isRewardPosition, the same
+ * "line crossings" whose entry costs a Horse), the player must claim a reward
+ * BEFORE continuing: either one of their UNCLAIMED Achievement tokens
+ * (actClaimRaceRewardAchievement — the unclaimed count drops by 1 and the player's
+ * held Achievement tokens rise by 1) or +1 Influence (actClaimRaceRewardInfluence —
+ * +1 Influence, with the over-8-to-coins rule, so a player at 8 Influence gains a
+ * Coin instead). The pending reward is a per-turn flag (`race_reward_pending`, reset
+ * per turn) that blocks a further advance / Artisan-spend / End Action until it is
+ * resolved; the front end shows the two choice buttons (and hides the advance /
+ * completion buttons) while it is set, re-rendering via the "raceChanged"
+ * notification. The "Take Achievement Token" button is gated on the player still
+ * holding unclaimed tokens (the "Gain +1 Influence" button is always available).
  *
  * All sub-actions are guarded by requireRaceActive (the active action must be the
  * Race action), so they can never run under a different action sub-state.
@@ -124,6 +136,14 @@ class RaceAction extends ActionStateBase
         // button only while `horses >= stepHorseCost[track]`.
         $args['horses'] = $this->game->getGood($playerId, 'horse');
         $args['stepHorseCost'] = $this->stepHorseCosts($playerId);
+        // The golden-wheel reward (rulebook p.12): whether a wheel just landed on
+        // a reward position (step 4 / step 6) and the reward is still unresolved —
+        // the front end shows the two choice buttons (and hides the advance /
+        // completion buttons) while this is true. `unclaimed` is the player's
+        // unclaimed-Achievement count (the "Take Achievement Token" button is shown
+        // only while > 0; the "Gain +1 Influence" button is always available).
+        $args['rewardPending'] = $this->isRewardPending();
+        $args['unclaimed'] = $this->unclaimedCount($playerId);
         return $args;
     }
 
@@ -152,6 +172,9 @@ class RaceAction extends ActionStateBase
     public function actAdvanceWheel(string $track, int $activePlayerId): void
     {
         $this->requireRaceActive();
+        // A pending golden-wheel reward (a wheel just landed on step 4 / step 6)
+        // must be claimed before advancing again — see requireNoPendingReward.
+        $this->requireNoPendingReward();
         if (!isset(Hippodrome::TRACK_Y[$track])) {
             throw new UserException('Unknown race track');
         }
@@ -200,13 +223,27 @@ class RaceAction extends ActionStateBase
         // Forfeit / End-Action gate (Forfeit closes, End Action opens).
         $this->game->markActionSubActionPerformed();
 
+        // The golden-wheel reward (rulebook p.12): if the wheel just landed on a
+        // reward position (step 4 or step 6, 0-based 3 or 5 — Hippodrome::
+        // isRewardPosition, the single source of truth), the player must claim a
+        // reward before continuing. The fresh position is read AFTER the move (the
+        // advance persisted it); a wheel at the finish (clamped) or on any other
+        // position awards nothing, so the flag stays clear and the advance / End
+        // Action buttons remain available.
+        $newPos = $this->wheelPosition($activePlayerId, $track);
+        if ($newPos !== null && Hippodrome::isRewardPosition($newPos)) {
+            $this->markRewardPending();
+        }
+
         // In-state notifications (BGA does not re-run onEnteringState without a
         // state transition): "wheelMoved" redraws the board (the moved wheel);
         // "raceChanged" re-renders the status-bar buttons + title (the spent step
         // shrinks the remaining count; at 0 the advance buttons vanish; the
         // per-track Horse cost is re-read from the moved wheel, so the next
-        // advance's affordability re-gates); and "resourcesChanged" — only when
-        // Horses were spent — redraws the player board (the reduced Horse count).
+        // advance's affordability re-gates; and — if the move landed on a reward
+        // position — the rewardPending flag opens the two reward-choice buttons);
+        // and "resourcesChanged" — only when Horses were spent — redraws the player
+        // board (the reduced Horse count).
         $this->notifyWheelMoved($activePlayerId, $track, $remaining - 1);
         if ($cost > 0) {
             $this->notifyHorsesSpent($activePlayerId, $cost);
@@ -239,6 +276,9 @@ class RaceAction extends ActionStateBase
     public function actSpendArtisanForStep(int $activePlayerId): void
     {
         $this->requireRaceActive();
+        // A pending golden-wheel reward must be claimed before any further
+        // sub-action — see requireNoPendingReward.
+        $this->requireNoPendingReward();
         // The Artisan must come from the Available Artisan Area (the board's
         // pool, not the Estate Production Area — rulebook p.12). One per extra
         // step; repeatable while the pool is non-empty.
@@ -267,6 +307,142 @@ class RaceAction extends ActionStateBase
         $this->notifyRaceChanged($activePlayerId);
     }
 
+    /**
+     * Claim the golden-wheel reward as an Achievement token (rulebook p.12 — the
+     * reward when a wheel lands on step 4 or step 6): take one of the player's
+     * UNCLAIMED Achievement tokens. The held count (player_achievements) rises by
+     * 1 (drawn on the player board), so the unclaimed count (the total 7 minus the
+     * held, Hippodrome::unclaimedAchievements) drops by 1 (drawn in the Hippodrome).
+     *
+     * Only available while a golden-wheel reward is pending (a wheel just landed on
+     * a reward position — actAdvanceWheel sets the flag) AND the player still holds
+     * unclaimed tokens; once all 7 are held (unclaimed 0) only the Influence reward
+     * (actClaimRaceRewardInfluence) remains. Resolving it clears the pending-reward
+     * flag (so a further advance / Artisan-spend / End Action re-opens) and marks a
+     * sub-action taken (the Forfeit / End-Action gate, like an advance). Stays in
+     * the sub-state; emits "resourcesChanged" (the player board: the held token +1),
+     * "unclaimedAchievementsChanged" (the Hippodrome stacks: the unclaimed count -1)
+     * and "raceChanged" (the fresh button gates: rewardPending cleared, so the
+     * advance / End Action buttons re-open).
+     *
+     * @param int $activePlayerId the acting player
+     * @return void
+     * @throws UserException if the Race action is not active, if no reward is
+     *   pending, or if the player holds no unclaimed Achievement tokens
+     */
+    #[PossibleAction]
+    public function actClaimRaceRewardAchievement(int $activePlayerId): void
+    {
+        $this->requireRaceActive();
+        // The reward must be pending (a wheel just landed on a reward position);
+        // otherwise there is nothing to claim.
+        if (!$this->isRewardPending()) {
+            throw new UserException('No golden-wheel reward to claim');
+        }
+        // The reward is an UNCLAIMED Achievement token: the player must still hold
+        // unclaimed tokens (the total 7 minus the held — Hippodrome::
+        // unclaimedAchievements, the single source of truth). When 0, only the
+        // Influence reward remains.
+        if ($this->unclaimedCount($activePlayerId) < 1) {
+            throw new UserException('You have no unclaimed Achievement tokens to claim');
+        }
+
+        // Take one unclaimed token: the held count rises by 1 (drawn on the player
+        // board), so the unclaimed count (7 - held) drops by 1 (drawn in the
+        // Hippodrome). Coins are not capped; a count is only floored at 0.
+        $this->game->addAchievements($activePlayerId, 1);
+
+        // The reward is resolved: clear the pending flag (re-opens advances /
+        // Artisan-spends / End Action) and mark a sub-action taken (the Forfeit /
+        // End-Action gate — like an advance, this is a non-forfeit sub-action).
+        $this->clearRewardPending();
+        $this->game->markActionSubActionPerformed();
+
+        // In-state notifications (BGA does not re-run onEnteringState without a
+        // state transition): "resourcesChanged" redraws the player board (the held
+        // Achievement token +1); "unclaimedAchievementsChanged" redraws the
+        // Hippodrome unclaimed stacks (the unclaimed count -1); "raceChanged"
+        // re-renders the status-bar buttons + title (the rewardPending flag is now
+        // cleared, so the advance / End Action buttons re-open and the "Take
+        // Achievement Token" button re-gates on the new unclaimed count).
+        $this->notifyResourcesChanged($activePlayerId, '${player_name} claims an Achievement token (golden-wheel reward)');
+        $this->notifyUnclaimedAchievementsChanged($activePlayerId);
+        $this->notifyRaceChanged($activePlayerId);
+    }
+
+    /**
+     * Claim the golden-wheel reward as +1 Influence (rulebook p.12 — the other
+     * half of the reward when a wheel lands on step 4 or step 6): raise the
+     * player's Influence by 1. If that would push Influence over the cap of 8, the
+     * overflow becomes a Coin each (PlayerBoard::splitInfluence, applied by
+     * Game::addInfluence — so a player at 8 Influence gains a Coin instead). Always
+     * available (unlike the Achievement-token choice, which needs an unclaimed
+     * token); drawn on the player board.
+     *
+     * Only available while a golden-wheel reward is pending (a wheel just landed on
+     * a reward position — actAdvanceWheel sets the flag). Resolving it clears the
+     * pending-reward flag (so a further advance / Artisan-spend / End Action
+     * re-opens) and marks a sub-action taken (the Forfeit / End-Action gate, like
+     * an advance). Stays in the sub-state; emits "resourcesChanged" (the player
+     * board: the +1 Influence, or the Coin on overflow) and "raceChanged" (the
+     * fresh button gates: rewardPending cleared, so the advance / End Action buttons
+     * re-open).
+     *
+     * @param int $activePlayerId the acting player
+     * @return void
+     * @throws UserException if the Race action is not active, or if no reward is
+     *   pending
+     */
+    #[PossibleAction]
+    public function actClaimRaceRewardInfluence(int $activePlayerId): void
+    {
+        $this->requireRaceActive();
+        // The reward must be pending (a wheel just landed on a reward position);
+        // otherwise there is nothing to claim.
+        if (!$this->isRewardPending()) {
+            throw new UserException('No golden-wheel reward to claim');
+        }
+
+        // +1 Influence; the over-8-to-coins rule (PlayerBoard::splitInfluence, via
+        // Game::addInfluence) turns any point over 8 into a Coin — so a player at 8
+        // Influence gains a Coin instead of a 9th Influence point.
+        $this->game->addInfluence($activePlayerId, 1);
+
+        // The reward is resolved: clear the pending flag (re-opens advances /
+        // Artisan-spends / End Action) and mark a sub-action taken (the Forfeit /
+        // End-Action gate — like an advance, this is a non-forfeit sub-action).
+        $this->clearRewardPending();
+        $this->game->markActionSubActionPerformed();
+
+        // In-state notifications (BGA does not re-run onEnteringState without a
+        // state transition): "resourcesChanged" redraws the player board (the +1
+        // Influence, or the Coin on overflow); "raceChanged" re-renders the
+        // status-bar buttons + title (the rewardPending flag is now cleared, so the
+        // advance / End Action buttons re-open).
+        $this->notifyResourcesChanged($activePlayerId, '${player_name} gains +1 Influence (golden-wheel reward)');
+        $this->notifyRaceChanged($activePlayerId);
+    }
+
+    /**
+     * Finish the Race action (End Action): only when no golden-wheel reward is
+     * still pending — the player must claim a reward that a wheel just landed on
+     * (step 4 / step 6) before ending the action. Otherwise behaves like the base
+     * (require a sub-action taken, mark the action performed, clear the active
+     * action, return to the turn). The pending-reward gate is checked first, so a
+     * malicious call to End Action cannot skip an unresolved reward.
+     *
+     * @param int $activePlayerId the acting player
+     * @return class-string<GameState> the next state (ForumTurn)
+     * @throws UserException if no action is active, if no sub-action has been
+     *   taken yet, or if a golden-wheel reward is still pending
+     */
+    #[PossibleAction]
+    public function actFinish(int $activePlayerId)
+    {
+        $this->requireNoPendingReward();
+        return parent::actFinish($activePlayerId);
+    }
+
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
@@ -282,6 +458,23 @@ class RaceAction extends ActionStateBase
     {
         if ($this->game->getActiveAction() !== self::ACTION_ID) {
             throw new UserException('These sub-actions are only available during the Race action');
+        }
+    }
+
+    /**
+     * Guard: no golden-wheel reward may still be pending. When a wheel lands on a
+     * reward position (step 4 / step 6) the player must claim the reward (an
+     * unclaimed Achievement token or +1 Influence, see
+     * actClaimRaceRewardAchievement / actClaimRaceRewardInfluence) BEFORE any
+     * further advance, Artisan-spend or End Action — so each of those sub-actions
+     * re-checks this. The pending flag (race_reward_pending, the per-turn flag set
+     * by actAdvanceWheel and cleared by a reward claim) is read from the current
+     * turn, so the guard survives a mid-action page refresh.
+     */
+    private function requireNoPendingReward(): void
+    {
+        if ($this->isRewardPending()) {
+            throw new UserException('Claim the golden-wheel reward before continuing');
         }
     }
 
@@ -365,6 +558,146 @@ class RaceAction extends ActionStateBase
         $turn = $this->game->getCurrentTurn();
         $turn['race_steps_bonus'] = (int) ($turn['race_steps_bonus'] ?? 0) + 1;
         $this->game->setCurrentTurn($turn);
+    }
+
+    // -------------------------------------------------------------------------
+    // The golden-wheel reward (rulebook p.12: a wheel lands on step 4 or step 6).
+    // -------------------------------------------------------------------------
+
+    /**
+     * Whether a golden-wheel reward is still pending this action (a wheel landed on
+     * step 4 / step 6 and the player has not yet claimed it). Reads the
+     * `race_reward_pending` flag in the current turn (set by actAdvanceWheel,
+     * cleared by a reward claim, reset per turn in ForumTurn::newTurn), so it
+     * survives a mid-action page refresh.
+     */
+    private function isRewardPending(): bool
+    {
+        return !empty($this->game->getCurrentTurn()['race_reward_pending']);
+    }
+
+    /**
+     * Mark a golden-wheel reward pending in the current turn (the
+     * `race_reward_pending` flag, 1). Called by actAdvanceWheel when a wheel lands
+     * on a reward position (step 4 / step 6, Hippodrome::isRewardPosition). The flag
+     * lives in the current turn (reset per turn), so it survives a mid-action page
+     * refresh; cleared by clearRewardPending when the player claims the reward.
+     */
+    private function markRewardPending(): void
+    {
+        $turn = $this->game->getCurrentTurn();
+        $turn['race_reward_pending'] = 1;
+        $this->game->setCurrentTurn($turn);
+    }
+
+    /**
+     * Clear the pending golden-wheel reward in the current turn (the
+     * `race_reward_pending` flag, back to 0). Called by the reward-choice actions
+     * (actClaimRaceRewardAchievement / actClaimRaceRewardInfluence) once the
+     * reward is claimed, so a further advance / Artisan-spend / End Action re-opens
+     * (the requireNoPendingReward guard passes again).
+     */
+    private function clearRewardPending(): void
+    {
+        $turn = $this->game->getCurrentTurn();
+        $turn['race_reward_pending'] = 0;
+        $this->game->setCurrentTurn($turn);
+    }
+
+    /**
+     * The current position (0-based, 0 = start, 7 = finish) of one player's wheel
+     * on a track, read from the fresh wheel state (getWheelsState) — i.e. AFTER a
+     * move the advance just persisted. Used by actAdvanceWheel to detect a golden-
+     * wheel reward (the wheel's NEW position, see Hippodrome::isRewardPosition).
+     *
+     * @param int    $playerId the player whose wheel is read
+     * @param string $track    the track (red / blue / white)
+     * @return int|null the wheel's position, or null if the player has no wheel on
+     *   the track (should not happen — every player has a wheel on every track)
+     */
+    private function wheelPosition(int $playerId, string $track): ?int
+    {
+        foreach ($this->game->getWheelsState() as $wheel) {
+            if ((int) $wheel['player_id'] === $playerId && (string) $wheel['track'] === $track) {
+                return (int) $wheel['position'];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The number of UNCLAIMED Achievement tokens the player still holds in the
+     * Hippodrome (the total 7 minus the held tokens on their board, floored at 0 —
+     * Hippodrome::unclaimedAchievements, the single source of truth). Drives the
+     * "Take Achievement Token" reward button (shown only while > 0) and the
+     * actClaimRaceRewardAchievement guard (the player must hold an unclaimed token
+     * to claim one).
+     *
+     * @param int $playerId the player
+     * @return int the unclaimed count, 0..ACHIEVEMENT_TOKENS_TOTAL
+     */
+    private function unclaimedCount(int $playerId): int
+    {
+        return Hippodrome::unclaimedAchievements($this->game->getAchievements($playerId));
+    }
+
+    /**
+     * The "resourcesChanged" notification (mirrors notifyArtisanSpent /
+     * notifyHorsesSpent and TradeAction::notifyResourcesChanged): the acting
+     * player's fresh board row, so the player board (drawn once in setup()) redraws
+     * the changed resource (the +1 held Achievement token, or the +1 Influence / the
+     * Coin on overflow) without a page refresh. The log message names the player, so
+     * the args also carry the BGA log keys (player_id + player_name, for colour
+     * formatting) alongside the board row — harmless to the front end, which reads
+     * only the row's id + resource fields.
+     *
+     * @param int    $playerId the acting player
+     * @param string $message  the log message (a clienttranslate string; may carry
+     *   the ${player_name} placeholder, which the args supply)
+     */
+    private function notifyResourcesChanged(int $playerId, string $message): void
+    {
+        // The fresh board row (id + resource fields) redraws the player board; the
+        // log keys (player_id + player_name) name the player in the message.
+        $row = $this->game->playerResourceRow($playerId);
+        $row['player_id'] = $playerId;
+        $row['player_name'] = $this->game->getPlayerNameById($playerId);
+
+        $this->bga->notify->all(
+            'resourcesChanged',
+            clienttranslate($message),
+            $row
+        );
+    }
+
+    /**
+     * The "unclaimedAchievementsChanged" notification: the fresh FULL unclaimed-
+     * Achievement state (all players, Game::getUnclaimedAchievementsState), so the
+     * front end replaces gamedatas.unclaimedAchievements wholesale and redraws the
+     * Hippodrome stacks (idempotent setupUnclaimedAchievements) after an
+     * Achievement-token reward — the player board is drawn once in setup() and BGA
+     * does not re-run it on a state change, and the unclaimed stacks are a separate
+     * board layer (gamedatas.unclaimedAchievements) from the player board
+     * (gamedatas.players). The log message names the claiming player.
+     *
+     * @param int $playerId the acting player (for the log message)
+     */
+    private function notifyUnclaimedAchievementsChanged(int $playerId): void
+    {
+        // The log message names the claiming player, so the args carry the BGA log
+        // keys (player_id + player_name, for colour formatting) in addition to the
+        // front-end keys (playerId + unclaimedAchievements, read by
+        // notif_unclaimedAchievementsChanged to redraw the Hippodrome stacks).
+        $this->bga->notify->all(
+            'unclaimedAchievementsChanged',
+            clienttranslate('${player_name} claims an unclaimed Achievement token from the Hippodrome'),
+            [
+                'playerId'              => $playerId,
+                'player_id'             => $playerId,
+                'player_name'           => $this->game->getPlayerNameById($playerId),
+                'unclaimedAchievements' => $this->game->getUnclaimedAchievementsState(),
+            ]
+        );
     }
 
     /**
@@ -467,11 +800,12 @@ class RaceAction extends ActionStateBase
     /**
      * The "raceChanged" notification: the fresh button gates (the same race fields
      * getArgs sends — power / stepsRemaining / artisans, plus the acting player's
-     * id, the Forfeit / End-Action gate, and the Horse gate: the player's Horse
-     * count and the per-track cost of the NEXT step), so the front end re-renders
-     * the Race sub-state's status-bar buttons after an in-state sub-action (BGA
-     * does not re-run onEnteringState without a state transition). Mirrors the Trade
-     * action's "tradeChanged".
+     * id, the Forfeit / End-Action gate, the Horse gate: the player's Horse count
+     * and the per-track cost of the NEXT step, and the golden-wheel-reward gate:
+     * whether a reward is pending and the player's unclaimed-Achievement count), so
+     * the front end re-renders the Race sub-state's status-bar buttons after an
+     * in-state sub-action (BGA does not re-run onEnteringState without a state
+     * transition). Mirrors the Trade action's "tradeChanged".
      *
      * @param int $playerId the acting player
      */
@@ -495,6 +829,14 @@ class RaceAction extends ActionStateBase
                 // track's advance button only while horses >= stepHorseCost[track].
                 'horses'         => $this->game->getGood($playerId, 'horse'),
                 'stepHorseCost'  => $this->stepHorseCosts($playerId),
+                // The golden-wheel-reward gate (rulebook p.12): whether a wheel just
+                // landed on a reward position (step 4 / step 6) and the reward is
+                // still unresolved — the front end shows the two reward-choice
+                // buttons (and hides the advance / completion buttons) while this is
+                // true; `unclaimed` is the player's unclaimed-Achievement count (the
+                // "Take Achievement Token" button is shown only while > 0).
+                'rewardPending'  => $this->isRewardPending(),
+                'unclaimed'      => $this->unclaimedCount($playerId),
             ]
         );
     }

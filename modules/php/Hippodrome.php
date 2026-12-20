@@ -731,6 +731,44 @@ class Hippodrome
     }
 
     // -------------------------------------------------------------------------
+    // The golden-wheel reward (the line-crossing positions, rulebook p.12).
+    // -------------------------------------------------------------------------
+    //
+    // When a player's wheel LANDS on a golden-wheel position (it "reaches step 4
+    // or step 6") the player must claim a reward: either one of their UNCLAIMED
+    // Achievement tokens (the Hippodrome supply, see the unclaimed section below)
+    // or +1 Influence (rulebook p.12). The two reward positions are exactly the
+    // two "line crossings" whose entry costs a Horse (step 3 -> 4 and 5 -> 6, see
+    // stepHorseCost): the rulebook numbers the 8 positions 1..8, so step 4 is
+    // 0-based position 3 and step 6 is 0-based position 5.
+
+    /**
+     * The 0-based race-track positions that award the golden-wheel reward when a
+     * wheel lands on them (rulebook p.12): step 4 (position 3) and step 6
+     * (position 5) — the two "line crossings" (the same positions whose entry
+     * costs a Horse, see stepHorseCost). This is the single source of truth for
+     * the reward trigger: RaceAction reads {@see isRewardPosition} after an
+     * advance to decide whether the player must claim a reward (an unclaimed
+     * Achievement token or +1 Influence).
+     *
+     * @var int[]
+     */
+    public const REWARD_POSITIONS = [3, 5];
+
+    /**
+     * Whether the given position (0-based, 0 = start, 7 = finish) is a golden-wheel
+     * reward position (step 4 or step 6). Used by the Race action to detect a
+     * reward after an advance; see REWARD_POSITIONS.
+     *
+     * @param int $position the 0-based position the wheel landed on
+     * @return bool true if landing on this position awards the golden-wheel reward
+     */
+    public static function isRewardPosition(int $position): bool
+    {
+        return in_array($position, self::REWARD_POSITIONS, true);
+    }
+
+    // -------------------------------------------------------------------------
     // Unclaimed Achievement tokens (the per-player supply in the Hippodrome).
     // -------------------------------------------------------------------------
     //

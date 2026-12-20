@@ -1412,8 +1412,17 @@ class BuildAction extends ActionStateBase {
  * both): Forfeit (actForfeit) while no advance OR Artisan-spend has been taken,
  * End Action (actFinish) once at least one has.
  *
- * The golden-wheel reward (take a set-aside Achievement token or +1 Influence) is
- * a later step (p.12); a wheel at the finish stays put (the step is still spent).
+ * The golden-wheel reward (rulebook p.12) is implemented: when a wheel LANDS on
+ * step 4 or step 6 (0-based positions 3 or 5 — the same "line crossings" whose
+ * entry costs a Horse, Hippodrome::isRewardPosition), the backend sets the
+ * rewardPending flag and the front end shows TWO choice buttons (and hides the
+ * advance / Artisan / completion buttons): "Take Achievement Token" (one of the
+ * player's unclaimed tokens — shown only while unclaimed > 0, performing
+ * actClaimRaceRewardAchievement) and "Gain +1 Influence" (always shown, performing
+ * actClaimRaceRewardInfluence; the over-8 overflow becomes a Coin on the backend).
+ * Claiming the reward clears rewardPending (via "raceChanged"), re-opening the
+ * advance / End Action buttons; the unclaimed stacks are redrawn by the
+ * "unclaimedAchievementsChanged" notification (the player board by "resourcesChanged").
  */
 class RaceAction extends ActionStateBase {
     /** The action's power (rulebook p.7), from getArgs / raceChanged. */
@@ -1433,6 +1442,15 @@ class RaceAction extends ActionStateBase {
      *  track's wheel one step from its current position, from the backend's
      *  Hippodrome::stepHorseCost); from getArgs / raceChanged. */
     _stepHorseCost = {};
+    /** Whether a golden-wheel reward is still pending (a wheel just landed on step
+     *  4 or step 6 and the player has not yet claimed it); from getArgs /
+     *  raceChanged. When true the status bar shows the two reward-choice buttons
+     *  (and hides the advance / completion buttons) until it is claimed. */
+    _rewardPending = false;
+    /** The player's unclaimed-Achievement count (the "Take Achievement Token"
+     *  reward button is shown only while > 0; the "Gain +1 Influence" button is
+     *  always available); from getArgs / raceChanged. */
+    _unclaimed = 0;
 
     actionLabel() {
         return 'Race';
@@ -1469,6 +1487,25 @@ class RaceAction extends ActionStateBase {
             return;
         }
         this.bga.statusBar.removeActionButtons();
+
+        // 0. Golden-wheel reward (rulebook p.12): a wheel just landed on step 4 or
+        //    step 6, so the player must claim a reward BEFORE advancing again or
+        //    ending the action. Show ONLY the two choice buttons (and hide the
+        //    advance / Artisan / completion buttons, which are gated off by
+        //    requireNoPendingReward on the backend):
+        //      - "Take Achievement Token": one of the player's UNCLAIMED Achievement
+        //        tokens (the Hippodrome supply drops by 1, the player's held tokens
+        //        rise by 1); shown only while the player still holds unclaimed
+        //        tokens (`_unclaimed > 0`).
+        //      - "Gain +1 Influence": +1 Influence (always available; the over-8
+        //        overflow becomes a Coin, handled on the backend).
+        if (this._rewardPending) {
+            if (this._unclaimed > 0) {
+                this.bga.statusBar.addActionButton(_('Take Achievement Token'), () => this.onClaimRewardAchievement());
+            }
+            this.bga.statusBar.addActionButton(_('Gain +1 Influence'), () => this.onClaimRewardInfluence());
+            return;
+        }
 
         // 1. One "Advance <track>" button per track, enabled while steps remain AND
         //    the step's Horse cost can be met (rulebook p.12 — step 3->4 / 5->6 cost
@@ -1536,6 +1573,31 @@ class RaceAction extends ActionStateBase {
     }
 
     /**
+     * Claim the golden-wheel reward as an Achievement token (actClaimRaceReward
+     * Achievement, rulebook p.12): one of the player's unclaimed tokens. On success
+     * the "resourcesChanged" notification redraws the player board (the held token
+     * +1), the "unclaimedAchievementsChanged" notification redraws the Hippodrome
+     * unclaimed stacks (the count -1), and the "raceChanged" notification re-renders
+     * the buttons + title (the reward is cleared, so the advance / End Action
+     * buttons re-open).
+     */
+    onClaimRewardAchievement() {
+        this.bga.actions.performAction('actClaimRaceRewardAchievement', {}).then(() => {});
+    }
+
+    /**
+     * Claim the golden-wheel reward as +1 Influence (actClaimRaceRewardInfluence,
+     * rulebook p.12): +1 Influence (the over-8 overflow becomes a Coin, handled on
+     * the backend). On success the "resourcesChanged" notification redraws the
+     * player board (the +1 Influence, or the Coin on overflow), and the
+     * "raceChanged" notification re-renders the buttons + title (the reward is
+     * cleared, so the advance / End Action buttons re-open).
+     */
+    onClaimRewardInfluence() {
+        this.bga.actions.performAction('actClaimRaceRewardInfluence', {}).then(() => {});
+    }
+
+    /**
      * Parse the Race button gates from an args object (getArgs / the
      * "raceChanged" notification). Shared by onEnteringState and notif_raceChanged.
      *
@@ -1551,6 +1613,12 @@ class RaceAction extends ActionStateBase {
         this._stepHorseCost = (args.stepHorseCost && typeof args.stepHorseCost === 'object')
             ? args.stepHorseCost
             : {};
+        // The golden-wheel-reward gate (rulebook p.12): whether a wheel just landed
+        // on step 4 / step 6 and the reward is still unresolved (drives the two
+        // reward-choice buttons), and the player's unclaimed-Achievement count
+        // (gates the "Take Achievement Token" button on > 0).
+        this._rewardPending = !!args.rewardPending;
+        this._unclaimed = Number(args.unclaimed) || 0;
     }
 
     /**
@@ -1568,7 +1636,14 @@ class RaceAction extends ActionStateBase {
         const stepsText = steps === 0
             ? 'all steps used'
             : `${steps} ${steps === 1 ? 'step' : 'steps'} remaining`;
-        this.bga.statusBar.setTitle(`${powerLabel} action — ${who} · ${stepsText}`);
+        let title = `${powerLabel} action — ${who} · ${stepsText}`;
+        // When a golden-wheel reward is pending (a wheel just landed on step 4 /
+        // step 6), append a prompt so the player knows to claim it (the two choice
+        // buttons are shown by renderActionButtons).
+        if (this._rewardPending) {
+            title += ' · claim the golden-wheel reward';
+        }
+        this.bga.statusBar.setTitle(title);
     }
 }
 
@@ -3652,6 +3727,27 @@ export class Game {
         if (Array.isArray(args.wheels)) {
             this.gamedatas.wheels = args.wheels;
             this.setupWheels();
+        }
+    }
+
+    /**
+     * Handle the "unclaimedAchievementsChanged" notification: an Achievement-token
+     * golden-wheel reward (an in-state action) changed a player's unclaimed-Achievement
+     * count (it dropped by 1 as the token moved from the Hippodrome onto their
+     * player board), so replace gamedatas.unclaimedAchievements wholesale with the
+     * fresh full state (the backend's getUnclaimedAchievementsState — every player,
+     * each with its unclaimed count and board slot) and redraw the Hippodrome stacks
+     * (idempotent setupUnclaimedAchievements). The unclaimed stacks are a separate
+     * board layer from the player board (which the "resourcesChanged" notification
+     * redraws), so the change must be re-drawn here — the board is drawn once in
+     * setup() and BGA does not re-run it on a state change.
+     *
+     * @param {{playerId: number, unclaimedAchievements: UnclaimedAchievement[]}} args
+     */
+    async notif_unclaimedAchievementsChanged(args) {
+        if (Array.isArray(args.unclaimedAchievements)) {
+            this.gamedatas.unclaimedAchievements = args.unclaimedAchievements;
+            this.setupUnclaimedAchievements();
         }
     }
 

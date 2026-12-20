@@ -125,6 +125,12 @@ namespace Bga\GameFramework {
         /** @var array<int, array<string,mixed>> in-memory hippodrome_wheel rows
          *  (the DB shape: every column getWheelsState / advanceWheel read). */
         public static array $hippodromeWheels = [];
+        /** @var array<int, string> in-memory `player` colours (player_id => hex),
+         *  used by the getUnclaimedAchievementsState projection (SELECT player_id,
+         *  player_color, player_achievements FROM player ORDER BY player_id). The
+         *  resource counts (incl. achievements) come from $playerResources; the
+         *  colour comes from here (a missing colour is treated as an empty string). */
+        public static array $playerColors = [];
 
         public function __construct()
         {
@@ -138,6 +144,7 @@ namespace Bga\GameFramework {
             self::$emperorPlacement = [];
             self::$playerCount = 2;
             self::$playerResources = [];
+            self::$playerColors = [];
             self::$hippodromeWheels = [];
         }
 
@@ -335,13 +342,36 @@ namespace Bga\GameFramework {
             // Full player board row (Game::playerResourceRow — the forfeit's
             // resourcesChanged notification).
             if (preg_match('/FROM\s+`player`\s+WHERE\s+`player_id`\s*=\s*(\d+)/i', $sql, $m)
-                && !preg_match('/AS\s+`value`/i', $sql)) {
+                && !preg_match('/AS\s+`value`/i', $sql)
+                && !preg_match('/ORDER BY/i', $sql)
+            ) {
                 $playerId = (int) $m[1];
                 $row = ['id' => $playerId];
                 foreach (['wheat', 'wine', 'stone', 'wood', 'horse', 'coins', 'influence', 'artisans', 'achievements', 'patricians', 'legionnaires', 'buildingblocks'] as $r) {
                     $row[$r] = self::$playerResources[$playerId][$r] ?? 0;
                 }
                 return [$row];
+            }
+
+            // getUnclaimedAchievementsState: SELECT player_id, player_color,
+            // player_achievements FROM player ORDER BY player_id. Build one row per
+            // seeded player (the count from $playerResources, the colour from
+            // $playerColors), ordered by player id ascending — the unclaimed
+            // Achievement-token stacks the Race reward (actClaimRaceRewardAchievement)
+            // redraws via the "unclaimedAchievementsChanged" notification.
+            if (preg_match('/`player_achievements`\s+FROM\s+`player`\s+ORDER BY/i', $sql)) {
+                $ids = array_keys(self::$playerResources);
+                $ids = array_values(array_unique(array_merge($ids, array_keys(self::$playerColors))));
+                sort($ids);
+                $rows = [];
+                foreach ($ids as $pid) {
+                    $rows[] = [
+                        'player_id'           => (int) $pid,
+                        'player_color'        => (string) (self::$playerColors[$pid] ?? ''),
+                        'player_achievements' => (int) (self::$playerResources[$pid]['achievements'] ?? 0),
+                    ];
+                }
+                return $rows;
             }
 
             if (preg_match('/FROM\s+`player`/i', $sql)) {
@@ -547,6 +577,7 @@ namespace {
             'trade_coins_gained'   => 0,
             'race_steps_advanced'  => 0,
             'race_steps_bonus'     => 0,
+            'race_reward_pending'  => 0,
             'action_subaction_taken' => 0,
         ]);
     }
@@ -1285,6 +1316,331 @@ namespace {
     assert_true(wheel_at($g->getWheelsState(), 1, 'red')[0] === 1, 'the free advance moved the red wheel 0 -> 1', $failures, $checks);
     assert_true((int) $g->getGood(1, 'horse') === 2, 'a free step deducted no horse (stays 2)', $failures, $checks);
     assert_true(find_notify($g, 'resourcesChanged') === null, 'a free step emits no resourcesChanged (nothing deducted)', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 24. Hippodrome::isRewardPosition / REWARD_POSITIONS (the single source of
+    //     truth for the golden-wheel reward trigger, rulebook p.12): step 4
+    //     (0-based position 3) and step 6 (position 5) are reward positions — the
+    //     two "line crossings" whose entry costs a Horse; every other position is
+    //     not.
+    // -----------------------------------------------------------------------
+    echo "\n[24] Hippodrome::isRewardPosition: step 4 (pos 3) and step 6 (pos 5) are reward positions\n";
+
+    assert_true(Hippodrome::REWARD_POSITIONS === [3, 5], 'REWARD_POSITIONS is [3, 5] (step 4 and step 6, 0-based)', $failures, $checks);
+    assert_true(Hippodrome::isRewardPosition(3) === true, 'position 3 (step 4) is a reward position', $failures, $checks);
+    assert_true(Hippodrome::isRewardPosition(5) === true, 'position 5 (step 6) is a reward position', $failures, $checks);
+    foreach ([0, 1, 2, 4, 6, 7] as $p) {
+        assert_true(Hippodrome::isRewardPosition($p) === false, "position $p is not a reward position", $failures, $checks);
+    }
+    assert_true(Hippodrome::isRewardPosition(-1) === false, 'a position below the start is not a reward position', $failures, $checks);
+    assert_true(Hippodrome::isRewardPosition(8) === false, 'a position beyond the finish is not a reward position', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 25. actAdvanceWheel sets the reward-pending flag when the wheel lands on a
+    //     reward position (step 4 / step 6) and NOT on a non-reward position.
+    // -----------------------------------------------------------------------
+    echo "\n[25] actAdvanceWheel sets the reward-pending flag on a reward landing (not otherwise)\n";
+
+    // Landing on step 4 (position 3): the flag is set. (2 -> 3 costs 1 horse.)
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 1, 'achievements' => 4]];
+    Table::$playerColors = [1 => PURPLE];
+    push_wheel(1, 'red', 2); // the next step (2 -> 3) costs 1 horse and lands on step 4
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 0, 'before the advance: no reward pending', $failures, $checks);
+    (new RaceAction($g))->actAdvanceWheel('red', 1);
+    assert_true(wheel_at($g->getWheelsState(), 1, 'red')[0] === 3, 'the advance moved the red wheel 2 -> 3 (step 4)', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 1, 'landing on step 4 (position 3) sets the reward-pending flag', $failures, $checks);
+
+    // Landing on step 6 (position 5): the flag is set too. (4 -> 5 costs 1 horse.)
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 1, 'achievements' => 4]];
+    Table::$playerColors = [1 => PURPLE];
+    push_wheel(1, 'red', 4); // the next step (4 -> 5) costs 1 horse and lands on step 6
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    (new RaceAction($g))->actAdvanceWheel('red', 1);
+    assert_true(wheel_at($g->getWheelsState(), 1, 'red')[0] === 5, 'the advance moved the red wheel 4 -> 5 (step 6)', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 1, 'landing on step 6 (position 5) sets the reward-pending flag', $failures, $checks);
+
+    // Landing on a NON-reward position (step 2, position 1; the wheel starts at 0):
+    // the flag stays clear.
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 0, 'achievements' => 4]];
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    (new RaceAction($g))->actAdvanceWheel('red', 1); // 0 -> 1 (step 2), free, not a reward
+    assert_true(wheel_at($g->getWheelsState(), 1, 'red')[0] === 1, 'the advance moved the red wheel 0 -> 1 (step 2)', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 0, 'landing on a non-reward position (step 2) does not set the flag', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 26. getArgs / raceChanged carry the golden-wheel-reward gate (rewardPending
+    //     + the unclaimed-Achievement count, 7 - held).
+    // -----------------------------------------------------------------------
+    echo "\n[26] getArgs / raceChanged carry the reward-pending flag + the unclaimed count\n";
+
+    // A fresh Race action (no reward yet): rewardPending false, unclaimed = 3 (7 - 4).
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 0, 'achievements' => 4]];
+    Table::$playerColors = [1 => PURPLE];
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    $args = (new RaceAction($g))->getArgs();
+    assert_true(($args['rewardPending'] ?? true) === false, 'getArgs: no reward pending at the start', $failures, $checks);
+    assert_true((int) ($args['unclaimed'] ?? -1) === 3, 'getArgs: the unclaimed count is 7 - 4 = 3', $failures, $checks);
+
+    // After a reward landing: the raceChanged notification carries rewardPending
+    // true + the unclaimed count.
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 1, 'achievements' => 4]];
+    Table::$playerColors = [1 => PURPLE];
+    push_wheel(1, 'red', 2);
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    (new RaceAction($g))->actAdvanceWheel('red', 1); // lands on step 4 -> reward pending
+    $rc = find_notify($g, 'raceChanged');
+    assert_true(($rc[1]['rewardPending'] ?? false) === true, 'raceChanged: rewardPending true after a reward landing', $failures, $checks);
+    assert_true((int) ($rc[1]['unclaimed'] ?? -1) === 3, 'raceChanged: the unclaimed count is 7 - 4 = 3', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 27. actClaimRaceRewardAchievement: take an unclaimed token (+1 held, -1
+    //     unclaimed), clear the pending flag, mark a sub-action taken, and emit
+    //     resourcesChanged (the player board) + unclaimedAchievementsChanged (the
+    //     Hippodrome stacks) + raceChanged (rewardPending cleared).
+    // -----------------------------------------------------------------------
+    echo "\n[27] actClaimRaceRewardAchievement takes an unclaimed token (+1 held, -1 unclaimed)\n";
+
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 1, 'achievements' => 4]];
+    Table::$playerColors = [1 => PURPLE];
+    push_wheel(1, 'red', 2);
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    (new RaceAction($g))->actAdvanceWheel('red', 1); // lands on step 4 -> reward pending
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 1, 'the advance left a reward pending', $failures, $checks);
+    assert_true((int) $g->getAchievements(1) === 4, 'before the claim: 4 held achievements', $failures, $checks);
+
+    (new RaceAction($g))->actClaimRaceRewardAchievement(1);
+
+    // After: 5 held (so 2 unclaimed = 7 - 5), the flag cleared, a sub-action taken.
+    assert_true((int) $g->getAchievements(1) === 5, 'the reward added 1 held achievement (4 -> 5)', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 0, 'the reward cleared the pending flag', $failures, $checks);
+    assert_true($g->hasActionSubActionTaken(), 'the reward marks a sub-action taken', $failures, $checks);
+
+    // resourcesChanged: the player board (the held achievements 4 -> 5).
+    $rc = find_notify($g, 'resourcesChanged');
+    assert_true($rc !== null, 'the reward emits resourcesChanged (the player board redraw)', $failures, $checks);
+    assert_true((int) ($rc[1]['achievements'] ?? -1) === 5, 'resourcesChanged carries the held achievements (5)', $failures, $checks);
+    assert_true(array_key_exists('player_id', $rc[1]) && array_key_exists('player_name', $rc[1]),
+        'resourcesChanged carries the log keys (player_id + player_name)', $failures, $checks);
+    // unclaimedAchievementsChanged: the Hippodrome stacks (the unclaimed count 3 -> 2).
+    $ua = find_notify($g, 'unclaimedAchievementsChanged');
+    assert_true($ua !== null, 'the reward emits unclaimedAchievementsChanged (the Hippodrome redraw)', $failures, $checks);
+    $uaState = $ua[1]['unclaimedAchievements'] ?? [];
+    $uaP1 = null;
+    foreach ($uaState as $e) {
+        if ((int) $e['player_id'] === 1) {
+            $uaP1 = $e;
+        }
+    }
+    assert_true($uaP1 !== null && (int) $uaP1['count'] === 2,
+        'unclaimedAchievementsChanged carries the reduced unclaimed count (7 - 5 = 2)', $failures, $checks);
+    // raceChanged: rewardPending cleared + the reduced unclaimed count.
+    $rcg = find_notify($g, 'raceChanged');
+    assert_true(($rcg[1]['rewardPending'] ?? true) === false, 'raceChanged: rewardPending false after the claim', $failures, $checks);
+    assert_true((int) ($rcg[1]['unclaimed'] ?? -1) === 2, 'raceChanged: the unclaimed count is 2 after the claim', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 28. actClaimRaceRewardInfluence: +1 Influence, clear the pending flag, mark
+    //     a sub-action taken, and emit resourcesChanged (the player board) +
+    //     raceChanged (rewardPending cleared).
+    // -----------------------------------------------------------------------
+    echo "\n[28] actClaimRaceRewardInfluence gains +1 Influence (clears the flag)\n";
+
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 1, 'influence' => 3]];
+    push_wheel(1, 'red', 2);
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    (new RaceAction($g))->actAdvanceWheel('red', 1); // lands on step 4 -> reward pending
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 1, 'the advance left a reward pending', $failures, $checks);
+    assert_true((int) $g->getInfluence(1) === 3, 'before the claim: 3 Influence', $failures, $checks);
+
+    (new RaceAction($g))->actClaimRaceRewardInfluence(1);
+
+    // After: 4 Influence, the flag cleared, a sub-action taken, no coin overflow.
+    assert_true((int) $g->getInfluence(1) === 4, 'the reward gained +1 Influence (3 -> 4)', $failures, $checks);
+    assert_true((int) $g->getCoins(1) === 0, 'no coin overflow below the cap (0 coins)', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 0, 'the reward cleared the pending flag', $failures, $checks);
+    assert_true($g->hasActionSubActionTaken(), 'the reward marks a sub-action taken', $failures, $checks);
+    $rc = find_notify($g, 'resourcesChanged');
+    assert_true($rc !== null && (int) ($rc[1]['influence'] ?? -1) === 4, 'resourcesChanged carries the +1 Influence (4)', $failures, $checks);
+    $rcg = find_notify($g, 'raceChanged');
+    assert_true(($rcg[1]['rewardPending'] ?? true) === false, 'raceChanged: rewardPending false after the claim', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 29. The Influence reward applies the over-8-to-coins rule (PlayerBoard::
+    //     splitInfluence): a player at 8 Influence gains a Coin instead of a 9th
+    //     Influence point.
+    // -----------------------------------------------------------------------
+    echo "\n[29] the Influence reward over-8 overflow gives a Coin (Influence stays 8)\n";
+
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 1, 'influence' => 8]];
+    push_wheel(1, 'red', 2);
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    (new RaceAction($g))->actAdvanceWheel('red', 1); // lands on step 4 -> reward pending
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 1, 'the advance left a reward pending', $failures, $checks);
+    (new RaceAction($g))->actClaimRaceRewardInfluence(1);
+    // Influence capped at 8; the overflow is 1 coin.
+    assert_true((int) $g->getInfluence(1) === 8, 'Influence is capped at 8 (stays 8)', $failures, $checks);
+    assert_true((int) $g->getCoins(1) === 1, 'the over-8 overflow is 1 coin (0 -> 1)', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 0, 'the reward cleared the pending flag', $failures, $checks);
+    $rc = find_notify($g, 'resourcesChanged');
+    assert_true($rc !== null && (int) ($rc[1]['coins'] ?? -1) === 1, 'resourcesChanged carries the +1 coin (1)', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 30. actClaimRaceRewardAchievement is rejected with no unclaimed tokens (all
+    //     7 held -> unclaimed 0); the Influence reward is still available. The
+    //     choices are also guarded (requireRaceActive + reward pending).
+    // -----------------------------------------------------------------------
+    echo "\n[30] the reward choices are guarded (no unclaimed; no reward pending; active action)\n";
+
+    // No unclaimed tokens (7 held -> 0 unclaimed): the Achievement claim is
+    // rejected, but the Influence reward is still available.
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 1, 'achievements' => 7]]; // 0 unclaimed
+    Table::$playerColors = [1 => PURPLE];
+    push_wheel(1, 'red', 2);
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    (new RaceAction($g))->actAdvanceWheel('red', 1); // lands on step 4 -> reward pending
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 1, 'the advance left a reward pending', $failures, $checks);
+    assert_throws(static fn () => (new RaceAction($g))->actClaimRaceRewardAchievement(1),
+        'actClaimRaceRewardAchievement is rejected with no unclaimed tokens', $failures, $checks);
+    // The rejected claim changed nothing: still 7 held, the flag still pending.
+    assert_true((int) $g->getAchievements(1) === 7, 'the rejected claim added no achievement (stays 7)', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 1, 'the rejected claim left the flag pending', $failures, $checks);
+    // The Influence reward is still claimable (the flag is still pending).
+    (new RaceAction($g))->actClaimRaceRewardInfluence(1);
+    assert_true((int) $g->getInfluence(1) === 1, 'after the rejected achievement claim, the Influence reward is claimable (0 -> 1)', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 0, 'the Influence reward cleared the pending flag', $failures, $checks);
+
+    // No reward pending (nothing to claim): both choices rejected.
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'achievements' => 4]];
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    assert_throws(static fn () => (new RaceAction($g))->actClaimRaceRewardAchievement(1),
+        'actClaimRaceRewardAchievement is rejected when no reward is pending', $failures, $checks);
+    assert_throws(static fn () => (new RaceAction($g))->actClaimRaceRewardInfluence(1),
+        'actClaimRaceRewardInfluence is rejected when no reward is pending', $failures, $checks);
+
+    // A turn in which TRADE (slot 6, row 2) is the active action (not the Race):
+    // the reward choices are rejected (requireRaceActive).
+    $g = make_game();
+    Table::$playerResources = [1 => ['coins' => 0, 'achievements' => 4]];
+    Table::$forumAction = canonicalForum();
+    $g->placePatrician(1, 0, 2); // column 0 (recruit), row 2 (trade)
+    $g->setCurrentTurn([
+        'player_id'            => 1,
+        'patrician_col'        => 0,
+        'patrician_row'        => 2,
+        'col_action_id_str'    => 'action-recruit',
+        'col_action_status'    => Game::TURN_ACTION_PENDING,
+        'row_action_id_str'    => 'action-trade',
+        'row_action_status'    => Game::TURN_ACTION_PENDING,
+        'active_action_id_str' => null,
+        'achievement_claimed'  => 0,
+        'trade_coins_gained'   => 0,
+        'race_steps_advanced'  => 0,
+        'race_steps_bonus'     => 0,
+        'race_reward_pending'  => 0,
+        'action_subaction_taken' => 0,
+    ]);
+    (new ForumTurn($g))->actPerformAction('action-trade', 1); // TRADE is active
+    assert_throws(static fn () => (new RaceAction($g))->actClaimRaceRewardAchievement(1),
+        'actClaimRaceRewardAchievement is rejected when another action (trade) is active', $failures, $checks);
+    assert_throws(static fn () => (new RaceAction($g))->actClaimRaceRewardInfluence(1),
+        'actClaimRaceRewardInfluence is rejected when another action (trade) is active', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 31. A pending reward blocks a further advance AND an Artisan-spend (the
+    //     reward must be claimed first — requireNoPendingReward); after it is
+    //     resolved the advance re-opens.
+    // -----------------------------------------------------------------------
+    echo "\n[31] a pending reward blocks a further advance and an Artisan-spend\n";
+
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 1, 'achievements' => 4, 'artisans' => 1]];
+    push_wheel(1, 'red', 2);
+    make_race_turn($g, true); // power 2 (so a second advance would have steps left)
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    (new RaceAction($g))->actAdvanceWheel('red', 1); // lands on step 4 -> reward pending
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 1, 'the advance left a reward pending', $failures, $checks);
+    // A further advance is rejected (the reward must be claimed first).
+    assert_throws(static fn () => (new RaceAction($g))->actAdvanceWheel('blue', 1),
+        'a further advance is rejected while a reward is pending', $failures, $checks);
+    // An Artisan-spend is rejected too.
+    assert_throws(static fn () => (new RaceAction($g))->actSpendArtisanForStep(1),
+        'an Artisan-spend is rejected while a reward is pending', $failures, $checks);
+    // Nothing changed: the blue wheel stays at 0, the Artisan is unspent.
+    assert_true(wheel_at($g->getWheelsState(), 1, 'blue')[0] === 0, 'the rejected advance did not move the blue wheel', $failures, $checks);
+    assert_true((int) $g->getArtisans(1) === 1, 'the rejected Artisan-spend did not spend an Artisan', $failures, $checks);
+    // After resolving the reward, the advance re-opens.
+    (new RaceAction($g))->actClaimRaceRewardInfluence(1);
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 0, 'the reward cleared the pending flag', $failures, $checks);
+    (new RaceAction($g))->actAdvanceWheel('blue', 1); // now allowed (free step 0 -> 1)
+    assert_true(wheel_at($g->getWheelsState(), 1, 'blue')[0] === 1, 'after resolving the reward, the advance re-opens (blue 0 -> 1)', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 32. End Action (actFinish) is rejected while a reward is pending (the player
+    //     must claim it before ending the action); after resolving it, End Action
+    //     completes the action.
+    // -----------------------------------------------------------------------
+    echo "\n[32] End Action (actFinish) is rejected while a reward is pending\n";
+
+    $g = make_game();
+    seed_wheels();
+    Table::$playerResources = [1 => ['coins' => 0, 'horse' => 1, 'achievements' => 4]];
+    push_wheel(1, 'red', 2);
+    make_race_turn($g);
+    (new ForumTurn($g))->actPerformAction('action-race', 1);
+    (new RaceAction($g))->actAdvanceWheel('red', 1); // lands on step 4 -> reward pending
+    assert_true((int) ($g->getCurrentTurn()['race_reward_pending'] ?? 0) === 1, 'the advance left a reward pending', $failures, $checks);
+    // End Action is rejected (the reward must be claimed first).
+    assert_throws(static fn () => (new RaceAction($g))->actFinish(1),
+        'End Action (actFinish) is rejected while a reward is pending', $failures, $checks);
+    // After resolving the reward, End Action is available (a sub-action was taken).
+    (new RaceAction($g))->actClaimRaceRewardInfluence(1);
+    $next = (new RaceAction($g))->actFinish(1);
+    assert_true($next === ForumTurn::class, 'after resolving the reward, End Action returns ForumTurn', $failures, $checks);
+    assert_true($g->getActiveAction() === null, 'actFinish clears the active action', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 33. A fresh turn (ForumTurn::newTurn) resets the reward-pending flag to 0
+    //     (it lives in the current turn, like the other per-turn Race flags).
+    // -----------------------------------------------------------------------
+    echo "\n[33] a fresh turn resets the reward-pending flag\n";
+
+    $g = make_game();
+    (new ForumTurn($g))->onEnteringState(1);
+    $turn = $g->getCurrentTurn();
+    assert_true(array_key_exists('race_reward_pending', $turn), 'a fresh turn carries the race_reward_pending flag', $failures, $checks);
+    assert_true($turn['race_reward_pending'] === 0, 'a fresh turn starts with the reward-pending flag reset (0)', $failures, $checks);
 
     // -----------------------------------------------------------------------
     // Summary

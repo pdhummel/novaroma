@@ -358,6 +358,14 @@ class ForumTurn extends GameState
             // raceStepsRemaining; RaceAction read/write it (actSpendArtisanForStep
             // adds one). Reset per turn so a fresh turn re-opens the bonus.
             'race_steps_bonus' => 0,
+            // Whether a golden-wheel reward (rulebook p.12: a wheel landed on step
+            // 4 or step 6) is still pending this turn's Race action (0/1). Set by
+            // RaceAction::actAdvanceWheel when a wheel lands on a reward position;
+            // cleared when the player claims the reward (actClaimRaceReward
+            // Achievement / actClaimRaceRewardInfluence). While set, further
+            // advances / Artisan-spends / End Action are blocked (requireNoPending
+            // Reward). Reset per turn so a fresh turn starts with no pending reward.
+            'race_reward_pending' => 0,
         ];
     }
 
