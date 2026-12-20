@@ -2373,6 +2373,45 @@ class Game extends \Bga\GameFramework\Table
      */
     public function getFollowerDeckState(int $currentPlayerId = 0): array
     {
+        return $this->buildFollowerDeckState($currentPlayerId, false);
+    }
+
+    /**
+     * The follower_deck state with EVERY player's hand blanked — the offer, the
+     * Follower Rows, the draw deck and the discard pile are public (the Follower
+     * Row is visible to all players, p.9), but no player's hand is. This is the
+     * payload a Recruit sub-action sends to ALL players (a live "recruitDeckChanged"
+     * notification), so other players redraw the public board without ever seeing
+     * a hand. The acting player gets their own full state (hands face-up) through
+     * a separate private follow-up (notify->player, see
+     * RecruitAction::notifyRecruitDeckChanged).
+     *
+     * @return array<int, array{
+     *     id: string, name: string, type: string, deckPosition: int,
+     *     location: string, locationArg: int, ownerPlayerId: int, facing: int,
+     *     bgPosX: float, bgPosY: float}>
+     */
+    public function getPublicFollowerDeckState(): array
+    {
+        return $this->buildFollowerDeckState(0, true);
+    }
+
+    /**
+     * The shared projection of the follower_deck table into the front-end shape
+     * (see getFollowerDeckState). When $hideAllHands is true, every player's hand
+     * is blanked (the getPublicFollowerDeckState case); otherwise only the hands a
+     * particular viewer ($currentPlayerId) does not own are blanked ($currentPlayerId
+     * = 0 shows everything — the unit tests / god view).
+     *
+     * @param int  $currentPlayerId the viewing player's id (0 = no viewer / god view)
+     * @param bool $hideAllHands    when true, blank every player's hand regardless of viewer
+     * @return array<int, array{
+     *     id: string, name: string, type: string, deckPosition: int,
+     *     location: string, locationArg: int, ownerPlayerId: int, facing: int,
+     *     bgPosX: float, bgPosY: float}>
+     */
+    private function buildFollowerDeckState(int $currentPlayerId, bool $hideAllHands): array
+    {
         $rows = $this->getCollectionFromDb(
             "SELECT follower_id_str, follower_name, type, deck_position, location, " .
             "location_arg, owner_player_id, facing, bg_pos_x, bg_pos_y " .
@@ -2389,12 +2428,16 @@ class Game extends \Bga\GameFramework\Table
                 }
                 $location = (string) $row['location'];
                 $owner = (int) $row['owner_player_id'];
-                // A hand card is private unless it belongs to the viewer (or the
-                // caller is the no-viewer / god-view case, $currentPlayerId = 0).
-                $hidden = $currentPlayerId !== 0
-                    && $location === 'hand'
-                    && $owner !== 0
-                    && $owner !== $currentPlayerId;
+                // Only a HAND card can be hidden (the offer, row, deck and discard
+                // pile are public — the Follower Row is visible to all players,
+                // p.9). A hand card is hidden when $hideAllHands is true (the public
+                // deck, getPublicFollowerDeckState — every hand blanked) or when it
+                // is a private hand the viewer does not own ($currentPlayerId !== 0
+                // and the card is someone else's); $currentPlayerId = 0 is the no
+                // viewer / god-view case (everything shown).
+                $hidden = $location === 'hand'
+                    && ($hideAllHands
+                        || ($currentPlayerId !== 0 && $owner !== 0 && $owner !== $currentPlayerId));
 
                 if ($hidden) {
                     // Keep the grouping fields so the front end can count the
@@ -2505,17 +2548,46 @@ class Game extends \Bga\GameFramework\Table
         );
 
         // Repack the remaining hand's indexes to 0..n-1 (order preserved).
+        $this->repackIndexes($playerId, 'hand');
+    }
+
+    // -------------------------------------------------------------------------
+    // Follower Row + draw-deck mechanics (the Recruit action, rulebook p.9).
+    //
+    // A Follower Card lives in the follower_deck table at one of five locations
+    // (deck / offer / hand / row / discard); these helpers move it between them
+    // for the Recruit action's sub-actions. The Follower Row (location = 'row',
+    // owner = the player) is the public strip above the Estate board; the hand
+    // (location = 'hand') is private; the offer (location = 'offer', owner 0) and
+    // the draw deck (location = 'deck', owner 0) and the shared discard pile
+    // (location = 'discard', owner 0) are public/owner-less. location_arg is the
+    // in-location index (hand 0..n-1, row 0..ROW_MAX-1, offer slot 0-3, else 0);
+    // it is repacked to 0..n-1 whenever a card leaves a hand or a row.
+    // -------------------------------------------------------------------------
+
+    /**
+     * Repack the in-location indexes (location_arg) of a player's cards at
+     * $location to 0..n-1, preserving order (by the current location_arg). Used
+     * after a card leaves a hand or a row, so the remaining cards stay contiguous
+     * (the front end sorts the hand / row by location_arg). A card whose current
+     * index already matches its new one is left alone (the UPDATE is skipped to
+     * keep the query log minimal).
+     *
+     * @param int    $playerId
+     * @param string $location the location to repack ('hand' or 'row')
+     * @return void
+     */
+    private function repackIndexes(int $playerId, string $location): void
+    {
         $rows = $this->getCollectionFromDb(
             "SELECT follower_id_str, location_arg FROM follower_deck " .
-            "WHERE location = 'hand' AND owner_player_id = " . (int) $playerId .
+            "WHERE location = '$location' AND owner_player_id = " . (int) $playerId .
             " ORDER BY location_arg"
         );
         foreach (is_array($rows) ? $rows : [] as $index => $row) {
             if (!is_array($row)) {
                 continue;
             }
-            // A card whose current index already matches its new one is left
-            // alone (skipping the UPDATE keeps the query log minimal).
             if ((int) $row['location_arg'] === $index) {
                 continue;
             }
@@ -2523,6 +2595,235 @@ class Game extends \Bga\GameFramework\Table
                 "UPDATE follower_deck SET location_arg = " . $index .
                 " WHERE follower_id_str = '" . addslashes((string) $row['follower_id_str']) . "'"
             );
+        }
+    }
+
+    /**
+     * Move one Follower Card (from the offer or the draw deck) into a player's
+     * hand, assigning it the next free hand index (the current hand count, so the
+     * hand stays contiguous 0..n-1) and facing it up. The caller validates that
+     * the card is a legal draw (an offer card the player picked, or the top of the
+     * deck) — see RecruitAction::actDrawFollowers.
+     *
+     * @param int    $playerId
+     * @param string $followerIdStr the card's DOM id (follower_id_str)
+     * @return void
+     */
+    public function moveFollowerToHand(int $playerId, string $followerIdStr): void
+    {
+        $index = $this->countHandCards($playerId);
+        static::DbQuery(
+            "UPDATE follower_deck SET location = 'hand', owner_player_id = " . (int) $playerId .
+            ", location_arg = " . $index . ", facing = 0 " .
+            "WHERE follower_id_str = '" . addslashes($followerIdStr) . "'"
+        );
+    }
+
+    /**
+     * Draw the top card of the draw deck (location = 'deck', owner 0, the lowest
+     * deck_position — the top of the shuffled deck) into a player's hand, and
+     * return its DOM id. The card keeps its deck_position (it still orders the
+     * deck behind it); only its location/owner/index change (moveFollowerToHand).
+     *
+     * @param int $playerId
+     * @return string the drawn card's DOM id
+     * @throws \RuntimeException if the draw deck is empty (call
+     *   reshuffleFollowerDeck first when the deck runs out, p.9)
+     */
+    public function drawFollowerFromDeckToHand(int $playerId): string
+    {
+        $row = $this->firstRow(
+            $this->getCollectionFromDb(
+                "SELECT follower_id_str FROM follower_deck " .
+                "WHERE location = 'deck' AND owner_player_id = 0 " .
+                "ORDER BY deck_position ASC LIMIT 1"
+            )
+        );
+        if ($row === null) {
+            throw new \RuntimeException('The Follower draw deck is empty (reshuffle the discard pile first)');
+        }
+        $id = (string) $row['follower_id_str'];
+        $this->moveFollowerToHand($playerId, $id);
+        return $id;
+    }
+
+    /**
+     * Play one Follower Card from a player's hand face up into their Follower Row
+     * (location = 'row', owner = the player), assigning it the next free row index
+     * (the current row count, so the row stays contiguous 0..ROW_MAX-1). The card
+     * then leaves the hand, whose indexes are repacked. The caller validates the
+     * card is in the hand, that the row has room (< ROW_MAX), and that the player
+     * can afford the play cost (Coins by power + Influence from the 4th onward) —
+     * see RecruitAction::actPlayFollower.
+     *
+     * @param int    $playerId
+     * @param string $followerIdStr the card's DOM id (a card in the player's hand)
+     * @return void
+     */
+    public function playFollowerToRow(int $playerId, string $followerIdStr): void
+    {
+        $index = $this->followerRowCount($playerId);
+        static::DbQuery(
+            "UPDATE follower_deck SET location = 'row', owner_player_id = " . (int) $playerId .
+            ", location_arg = " . $index . ", facing = 0 " .
+            "WHERE location = 'hand' AND owner_player_id = " . (int) $playerId .
+            " AND follower_id_str = '" . addslashes($followerIdStr) . "'"
+        );
+        // The played card leaves the hand; repack the remaining hand's indexes.
+        $this->repackIndexes($playerId, 'hand');
+    }
+
+    /**
+     * Discard one Follower Card from a player's Follower Row to the SHARED discard
+     * pile (location = 'discard', owner 0, index 0). This is the room-maker for an
+     * 8th follower (rulebook p.9 step 2: "If you wish to play your 8th Follower
+     * Card, you must first place one of your other played Followers in the Follower
+     * discard pile"). The row's indexes are then repacked. The caller validates the
+     * card is in the player's row — see RecruitAction::actDiscardFollowerRow.
+     *
+     * @param int    $playerId
+     * @param string $followerIdStr the card's DOM id (a card in the player's row)
+     * @return void
+     */
+    public function discardFollowerFromRow(int $playerId, string $followerIdStr): void
+    {
+        static::DbQuery(
+            "UPDATE follower_deck SET location = 'discard', owner_player_id = 0, location_arg = 0 " .
+            "WHERE location = 'row' AND owner_player_id = " . (int) $playerId .
+            " AND follower_id_str = '" . addslashes($followerIdStr) . "'"
+        );
+        // The discarded card leaves the row; repack the remaining row's indexes.
+        $this->repackIndexes($playerId, 'row');
+    }
+
+    /**
+     * The number of Follower Cards in one player's Follower Row (location = 'row',
+     * owner = the player). The play cost's Influence surcharge (from the 4th
+     * onward) and the ROW_MAX room check (an 8th requires a discard first) both
+     * read this.
+     *
+     * @param int $playerId
+     * @return int
+     */
+    public function followerRowCount(int $playerId): int
+    {
+        $row = $this->firstRow(
+            $this->getCollectionFromDb(
+                "SELECT COUNT(*) AS n FROM follower_deck " .
+                "WHERE location = 'row' AND owner_player_id = " . (int) $playerId
+            )
+        );
+        return $row === null ? 0 : (int) ($row['n'] ?? 0);
+    }
+
+    /**
+     * The DOM ids (follower_id_str) of the cards in one player's Follower Row, in
+     * row-index order (location_arg). The Follower Row is public, so this is used
+     * both to validate a discard-from-row and to show the row on the board.
+     *
+     * @param int $playerId
+     * @return string[]
+     */
+    public function followerRowCardIds(int $playerId): array
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT follower_id_str FROM follower_deck " .
+            "WHERE location = 'row' AND owner_player_id = " . (int) $playerId .
+            " ORDER BY location_arg"
+        );
+        return array_map(
+            static fn (array $row): string => (string) ($row['follower_id_str'] ?? ''),
+            is_array($rows) ? $rows : []
+        );
+    }
+
+    /**
+     * The DOM ids (follower_id_str) of the cards currently face up in the Follower
+     * Offer (location = 'offer', owner 0), in slot order (location_arg). The offer
+     * is public; the Recruit action's draw (actDrawFollowers) validates the player
+     * picked cards that are actually in the offer (and does not refill it — the
+     * refill is at turn end, p.9).
+     *
+     * @return string[]
+     */
+    public function followerOfferCardIds(): array
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT follower_id_str FROM follower_deck " .
+            "WHERE location = 'offer' AND owner_player_id = 0 " .
+            "ORDER BY location_arg"
+        );
+        return array_map(
+            static fn (array $row): string => (string) ($row['follower_id_str'] ?? ''),
+            is_array($rows) ? $rows : []
+        );
+    }
+
+    /**
+     * The number of cards still in the draw deck (location = 'deck', owner 0).
+     * The Recruit action's draw uses it to know how many cards a deck draw can
+     * supply (and to decide when to reshuffle the discard pile, p.9).
+     *
+     * @return int
+     */
+    public function countDeckCards(): int
+    {
+        $row = $this->firstRow(
+            $this->getCollectionFromDb(
+                "SELECT COUNT(*) AS n FROM follower_deck " .
+                "WHERE location = 'deck' AND owner_player_id = 0"
+            )
+        );
+        return $row === null ? 0 : (int) ($row['n'] ?? 0);
+    }
+
+    /**
+     * Reshuffle the SHARED Follower discard pile into a new draw deck (rulebook
+     * p.9: "If you ever run out of Follower cards, shuffle all the discarded
+     * Followers to form a new draw deck"). Every discard card (location =
+     * 'discard', owner 0) is shuffled and moved to the draw deck (location =
+     * 'deck', owner 0, face up) with a fresh deck_position starting just above the
+     * current maximum, so the unique deck_position key never collides with a card
+     * that has left the deck (hands / rows / the offer keep their original
+     * positions; the reshuffled cards slot in below them). Doing nothing when the
+     * discard pile is empty (no cards to reshuffle).
+     *
+     * @return void
+     */
+    public function reshuffleFollowerDeck(): void
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT follower_id_str FROM follower_deck " .
+            "WHERE location = 'discard' AND owner_player_id = 0 " .
+            "ORDER BY deck_position"
+        );
+        $discardIds = array_values(array_filter(
+            array_map(
+                static fn (array $row): string => (string) ($row['follower_id_str'] ?? ''),
+                is_array($rows) ? $rows : []
+            ),
+            static fn (string $id): bool => $id !== ''
+        ));
+        if ($discardIds === []) {
+            // Nothing to reshuffle; the draw deck is left as-is.
+            return;
+        }
+        shuffle($discardIds);
+
+        // Fresh positions start just above the current maximum deck_position (the
+        // highest of all cards, 0..39 at setup), so they never collide with the
+        // cards that stayed put.
+        $maxRow = $this->firstRow(
+            $this->getCollectionFromDb("SELECT MAX(deck_position) AS m FROM follower_deck")
+        );
+        $position = ($maxRow === null ? 0 : (int) ($maxRow['m'] ?? 0)) + 1;
+        foreach ($discardIds as $id) {
+            static::DbQuery(
+                "UPDATE follower_deck SET location = 'deck', owner_player_id = 0, location_arg = 0, " .
+                "facing = 0, deck_position = " . $position .
+                " WHERE follower_id_str = '" . addslashes($id) . "'"
+            );
+            $position++;
         }
     }
 

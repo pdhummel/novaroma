@@ -346,6 +346,13 @@ class ForumTurn extends GameState
             // so Trade can run at most once per turn and the flag is per-turn;
             // TradeAction reads/writes it (actGainCoins, "gained" gate).
             'trade_coins_gained'  => 0,
+            // Whether the Recruit action's Follower draw has happened this turn
+            // (0/1). The draw is a single step of `power` cards (rulebook p.9
+            // step 1), so it is single-use: RecruitAction reads/writes it
+            // (actDrawFollowers, the "drawn" gate). The two actions a Patrician
+            // unlocks are always different, so Recruit runs at most once per turn
+            // and the flag is per-turn.
+            'recruit_drawn'       => 0,
             // The steps already advanced this turn's Race action (0..power +
             // bonus). The steps remaining are `power + race_steps_bonus -
             // race_steps_advanced`; RaceAction read/write it (actAdvanceWheel

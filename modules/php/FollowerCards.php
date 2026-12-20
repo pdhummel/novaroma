@@ -112,7 +112,14 @@ class FollowerCards
      */
     public const ROW_MAX = 7;
 
-    /** Follower Row index (0-based) from which the +1 Influence play cost begins. */
+    /**
+     * The 1-based ordinal of the Follower Card from which the +1 Influence play
+     * cost begins (rulebook p.9 step 2: "Starting with your 4th Follower Card,
+     * you must pay an additional cost of 1 Influence each time you play a new
+     * Follower"). The 4th card — and every card after it — costs the extra
+     * Influence, even when the play was otherwise free (power 3); the 3rd card is
+     * the last free one. See playInfluenceCost().
+     */
     public const PLAY_COST_INFLUENCE_FROM = 4;
 
     // -------------------------------------------------------------------------
@@ -693,6 +700,69 @@ class FollowerCards
     public static function petitionFollowers(): array
     {
         return self::triggeredByAction(self::ACTION_PETITION);
+    }
+
+    // -------------------------------------------------------------------------
+    // Recruit play cost (rulebook p.9 step 2). Pure data, no DB.
+    // -------------------------------------------------------------------------
+
+    /**
+     * The Coin cost to play a Follower at a given power (rulebook p.9 step 2):
+     * power 1 → 2 Coins, power 2 → 1 Coin, power 3 → free. A power outside 1..3
+     * (it cannot happen — power is capped at 3) falls back to the nearest rule
+     * (≤ 1 → 2 Coins, ≥ 3 → free).
+     *
+     * @param int $power the Recruit action's power (1..3)
+     * @return int the Coins to pay to play a Follower at that power (0/1/2)
+     */
+    public static function playCoinCost(int $power): int
+    {
+        if ($power <= 1) {
+            return 2;
+        }
+        if ($power >= 3) {
+            return 0;
+        }
+        return 1; // power 2
+    }
+
+    /**
+     * The extra Influence cost of playing a Follower (rulebook p.9 step 2:
+     * "Starting with your 4th Follower Card, you must pay an additional cost of
+     * 1 Influence each time you play a new Follower. You must pay this even if
+     * your Follower was otherwise free to play").
+     *
+     * The cost applies when the card being played is the
+     * PLAY_COST_INFLUENCE_FROM-th (4th) or later, i.e. when the number of
+     * followers already in the row ($rowCount) is at least
+     * PLAY_COST_INFLUENCE_FROM - 1 (3). The 1st, 2nd and 3rd followers cost no
+     * Influence; the 4th and every card after it cost 1 (regardless of power).
+     *
+     * @param int $rowCount followers already in the player's Follower Row
+     * @return int 1 (pay +1 Influence) if the next play is the 4th+ follower, else 0
+     */
+    public static function playInfluenceCost(int $rowCount): int
+    {
+        return $rowCount + 1 >= self::PLAY_COST_INFLUENCE_FROM ? 1 : 0;
+    }
+
+    /**
+     * The full cost of playing a Follower at a given power with $rowCount
+     * followers already in the row: the Coins (by power) plus the extra
+     * Influence (from the 4th onward). This is the single source of truth the
+     * Recruit action's play sub-action (RecruitAction::actPlayFollower) reads so
+     * the cost cannot diverge from the rules.
+     *
+     * @param int $power    the Recruit action's power (1..3)
+     * @param int $rowCount followers already in the player's Follower Row
+     * @return array{coins: int, influence: int}
+     */
+    public static function totalPlayCost(int $power, int $rowCount): array
+    {
+        return [
+            'coins'     => self::playCoinCost($power),
+            'influence' => self::playInfluenceCost($rowCount),
+        ];
     }
 
     // -------------------------------------------------------------------------
