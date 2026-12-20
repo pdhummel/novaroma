@@ -180,23 +180,27 @@ CREATE TABLE IF NOT EXISTS `forum_placement` (
 -- tile (tile_id_str) sits in at most one cell (the two UNIQUE keys).
 --
 -- The geometry and labels come from Bga\Games\NovaRoma\PlayerBoard (single
--- source of truth); this table only records which tile occupies which cell and
--- its facing. The Estate-tile mechanics (tile types, effects, sprite) are a
--- later step. See Game::getEstateGrid / placeEstateTile / removeEstateTile.
+-- source of truth for the grid); the tile CATALOG — which tiles exist (23 basic
+-- + 7 special = 30), their broad type (basic/special), kind (production /
+-- conversion / animal / income / build / recruit / hippodrome / sail), effect,
+-- and sprite cell — comes from Bga\Games\NovaRoma\EstateTiles (single source of
+-- truth). This table only records which tile occupies which cell for a given
+-- player and its facing. See Game::getEstateGrid / placeEstateTile /
+-- removeEstateTile / replaceEstateTile.
 --
 -- Columns:
 --   player_id   : the owner of the tile
 --   grid_x      : the Estate grid column 0-2 (0 = stone, 1 = wood, 2 = wheat)
 --   grid_y      : the Estate grid row 0-2 (0 = coin, 1 = wine, 2 = horse)
---   tile_id_str : DOM id of the tile, e.g. 'estate-basic-1'
---   tile_name   : human readable tile name (optional, defaults to empty)
+--   tile_id_str : DOM id of the tile, from EstateTiles, e.g. 'estate-basic-horse-0'
+--   tile_name   : human readable tile name (from EstateTiles, optional)
 --   facing      : 0 = face-up (active), 1 = face-down (a used single-use tile)
 CREATE TABLE IF NOT EXISTS `estate_tile` (
   `id`          INT UNSIGNED NOT NULL AUTO_INCREMENT,
   `player_id`   INT UNSIGNED NOT NULL COMMENT 'Owner of the tile',
   `grid_x`      TINYINT UNSIGNED NOT NULL COMMENT 'Estate grid column 0-2 (0 = stone, 1 = wood, 2 = wheat)',
   `grid_y`      TINYINT UNSIGNED NOT NULL COMMENT 'Estate grid row 0-2 (0 = coin, 1 = wine, 2 = horse)',
-  `tile_id_str` VARCHAR(32) NOT NULL COMMENT 'DOM id of the estate tile, e.g. estate-basic-1',
+  `tile_id_str` VARCHAR(32) NOT NULL COMMENT 'DOM id of the estate tile, from EstateTiles, e.g. estate-basic-horse-0',
   `tile_name`   VARCHAR(32) NOT NULL DEFAULT '' COMMENT 'Human readable tile name (optional)',
   `facing`      TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 = face-up (active), 1 = face-down (used single-use)',
   PRIMARY KEY (`id`),
