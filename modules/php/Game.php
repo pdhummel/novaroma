@@ -2584,17 +2584,23 @@ class Game extends \Bga\GameFramework\Table
             "WHERE location = '$location' AND owner_player_id = " . (int) $playerId .
             " ORDER BY location_arg"
         );
-        foreach (is_array($rows) ? $rows : [] as $index => $row) {
+        // getCollectionFromDb may return the rows as a numerically-indexed list
+        // OR keyed by the first column (follower_id_str), so the new index is an
+        // explicit counter (NOT the foreach key — in the keyed case the key is the
+        // card id, which would produce "SET location_arg = follower-senator", an
+        // "Unknown column 'follower'" SQL error).
+        $index = 0;
+        foreach (is_array($rows) ? $rows : [] as $row) {
             if (!is_array($row)) {
                 continue;
             }
-            if ((int) $row['location_arg'] === $index) {
-                continue;
+            if ((int) $row['location_arg'] !== $index) {
+                static::DbQuery(
+                    "UPDATE follower_deck SET location_arg = " . $index .
+                    " WHERE follower_id_str = '" . addslashes((string) $row['follower_id_str']) . "'"
+                );
             }
-            static::DbQuery(
-                "UPDATE follower_deck SET location_arg = " . $index .
-                " WHERE follower_id_str = '" . addslashes((string) $row['follower_id_str']) . "'"
-            );
+            $index++;
         }
     }
 

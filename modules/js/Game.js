@@ -1351,10 +1351,741 @@ class PetitionAction extends ActionStateBase {
     }
 }
 
-/** Recruit action (skeleton stub). */
+/**
+ * Recruit action (rulebook p.9).
+ *
+ * The active player draws Follower Cards equal to the action's power, may play
+ * one to their Follower Row, and trims an overfull hand. The sub-actions (any
+ * order; each an in-state action — no state transition — so the status-bar
+ * buttons are re-rendered by the "recruitChanged" notification, NOT
+ * onEnteringState):
+ *   - Draw N Follower Cards (actDrawFollowers, step 1, single use): pick the
+ *     specific Offer cards to take PLUS a count from the face-down draw deck; the
+ *     two must sum to the power (the deck cards are the top of the deck — the
+ *     player picks only the Offer cards, the rest is the deck count). The offer is
+ *     NOT refilled (the per-turn refill is at turn end, p.9). Hidden by the `drawn`
+ *     gate once used.
+ *   - Play a Follower (actPlayFollower, step 2): play one hand card face up into
+ *     the Follower Row, paying the cost by power (p1 → 2 Coins, p2 → 1 Coin,
+ *     p3 → free) plus +1 Influence from the 4th Follower onward (even when the
+ *     play is otherwise free). Gated on the Row having room (< ROW_MAX), the hand
+ *     holding a card (≥ 1), and the cost being affordable (the cost is shown in
+ *     the label; an unaffordable play is omitted, like an unaffordable Race
+ *     advance step).
+ *   - Discard a Follower (from Row) (actDiscardFollowerRow, the 8th-follower
+ *     room-maker, step 2): discard one of the player's played Followers from the
+ *     Follower Row to the shared discard pile (and repack the Row). Shown while
+ *     the Row is full (≥ ROW_MAX), so the player can free a slot before an 8th
+ *     play.
+ *   - Discard down to 6 (actDiscardToSix, step 3): discard the excess (handCount -
+ *     HAND_MAX) from the hand to the shared discard pile (the hand is repacked).
+ *     Shown while the hand is over the cap (> HAND_MAX).
+ *
+ * The two completions from the base are mutually exclusive (rulebook p.7: forfeit
+ * OR take sub-actions, not both): Forfeit (actForfeit) while no sub-action has
+ * been taken, End Action (actFinish) once at least one has.
+ *
+ * Each sub-action (draw / play / discard) is an in-state action, so the board is
+ * redrawn by the "recruitDeckChanged" notification (the offer / Row / deck /
+ * discard changed) and the player board by the "resourcesChanged" notification (a
+ * play spends Coins / Influence). The status-bar buttons by "recruitChanged".
+ *
+ * The draw / play / row-discard / discard-to-six choices that need the player's
+ * input open a full-screen overlay (a body element, like the hand-reveal popup);
+ * the draw and discard-to-six popups select cards then confirm, the play and
+ * row-discard popups act on a single click (one card each). All reuse the
+ * hand-reveal popup's styling (the .nr-follower-hand-popup* classes) and the
+ * card-select classes (.nr-trade-selectable / .nr-trade-selected /
+ * .nr-trade-select-badge / .nr-trade-popup-footer / .nr-trade-popup-confirm — the
+ * generic card-select UI the Trade action first defined).
+ *
+ * Front-end args (RecruitAction::getArgs / the "recruitChanged" notification): the
+ * shared action args (actionId / playerId / power / subactionTaken) plus the
+ * button gates `handCount` / `rowCount` / `coins` / `influence` / `drawn`.
+ */
 class RecruitAction extends ActionStateBase {
+    /**
+     * The Recruit sub-state's button gates (RecruitAction::getArgs / the
+     * "recruitChanged" notification): `power` (the "Draw N" amount and the play
+     * cost), `handCount` (gate "Play a Follower" ≥ 1 and "Discard to 6" >
+     * HAND_MAX), `rowCount` (gate "Play" < ROW_MAX and "Discard from Row" ≥
+     * ROW_MAX, and the 4th-onward Influence), `coins` / `influence` (the play
+     * affordability), `drawn` (hide "Draw N" once used). Kept on the instance so
+     * the status-bar buttons re-render (via "recruitChanged") without a state
+     * transition.
+     *
+     * @type {{power: number|null, handCount: number, rowCount: number, coins: number, influence: number, drawn: boolean}}
+     */
+    _gates = { power: null, handCount: 0, rowCount: 0, coins: 0, influence: 0, drawn: false };
+
+    /**
+     * The open Recruit overlay (the draw / play / row-discard / discard-to-six
+     * popup) and its Escape handler (null when no popup is open). One popup at a
+     * time.
+     *
+     * @type {HTMLElement | null}
+     */
+    _popup = null;
+    /** @type {((e: KeyboardEvent) => void) | null} */
+    _popupKeydown = null;
+
+    /**
+     * Maximum Follower Cards in a Follower Row (rulebook p.9 step 2: "You may have
+     * a maximum of 7 Follower Cards in your Follower Row. If you wish to play your
+     * 8th Follower Card, you must first place one of your other played Followers in
+     * the Follower discard pile"). Mirrors FollowerCards::ROW_MAX so the gate and
+     * the cost cannot diverge from the backend.
+     *
+     * @type {number}
+     */
+    static ROW_MAX = 7;
+
+    /**
+     * Maximum Follower Cards a player may hold in hand (rulebook p.9 step 3: "If
+     * you have more than 6 Follower Cards in your hand, discard down to 6").
+     * Mirrors FollowerCards::HAND_MAX.
+     *
+     * @type {number}
+     */
+    static HAND_MAX = 6;
+
     actionLabel() {
         return 'Recruit';
+    }
+
+    /**
+     * Store the Recruit button gates (from the shared action args) before the base
+     * sets the title and calls renderActionButtons (which reads them).
+     *
+     * @param {ActionSubStateArgs & {handCount: number, rowCount: number, coins: number, influence: number, drawn: boolean}} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    onEnteringState(args, isCurrentPlayerActive) {
+        this._gates = this._gatesFromArgs(args);
+        super.onEnteringState(args, isCurrentPlayerActive);
+    }
+
+    /**
+     * Close any open Recruit overlay when the sub-state is left (Forfeit / End
+     * Action / a zombie advance). BGA clears the status-bar buttons on a state
+     * transition but NOT the body overlay, so it is removed here.
+     *
+     * @param {ActionSubStateArgs} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    onLeavingState(args, isCurrentPlayerActive) {
+        this.closePopup();
+    }
+
+    /**
+     * Render the Recruit sub-state's controls in the top status bar, gated by the
+     * button gates (see _gates). Shown only to the active player. Order: the
+     * sub-actions (Draw / Play / Discard-from-Row / Discard-to-6), then the single
+     * completion — Forfeit or End Action, mutually exclusive (the `_subactionTaken`
+     * gate): Forfeit while no sub-action has been taken, End Action once one has.
+     *
+     * @param {boolean} isCurrentPlayerActive
+     */
+    renderActionButtons(isCurrentPlayerActive) {
+        if (!isCurrentPlayerActive) {
+            return;
+        }
+        this.bga.statusBar.removeActionButtons();
+        const g = this._gates;
+
+        // 1. Draw N Follower Cards (step 1, single use; hidden once `drawn`). The
+        //    power is a number, so (like the action title in ActionStateBase) it is
+        //    interpolated into a plain string rather than a _() template.
+        if (!g.drawn) {
+            const power = g.power;
+            const label = power == null
+                ? _('Draw Follower Cards')
+                : `Draw ${power} ${power === 1 ? 'Follower Card' : 'Follower Cards'}`;
+            this.bga.statusBar.addActionButton(label, () => this.onDrawFollowers());
+        }
+
+        // 2. Play a Follower (step 2): one hand card to the Row, paying the cost
+        //    (by power + the 4th-onward Influence). Shown while the Row has room
+        //    (< ROW_MAX), the hand holds a card (≥ 1), and the cost is affordable —
+        //    an unaffordable play is omitted (like an unaffordable Race advance
+        //    step). The cost is shown in the label so the player knows before
+        //    opening the popup.
+        if (g.rowCount < RecruitAction.ROW_MAX && g.handCount >= 1) {
+            const cost = this._playCost();
+            if (g.coins >= cost.coins && g.influence >= cost.influence) {
+                this.bga.statusBar.addActionButton(
+                    `Play a Follower (${this._playCostLabel(cost)})`,
+                    () => this.onPlayFollower()
+                );
+            }
+        }
+
+        // 3. Discard a Follower from the Row (the 8th-follower room-maker, step
+        //    2): shown while the Row is full (≥ ROW_MAX), so the player can free a
+        //    slot before an 8th play.
+        if (g.rowCount >= RecruitAction.ROW_MAX) {
+            this.bga.statusBar.addActionButton(
+                _('Discard a Follower (from Row)'),
+                () => this.onDiscardFollowerRow()
+            );
+        }
+
+        // 4. Discard down to 6 (step 3): shown while the hand is over the cap
+        //    (> HAND_MAX). The excess (handCount - HAND_MAX) is a number, so it is
+        //    interpolated into a plain string rather than a _() template.
+        if (g.handCount > RecruitAction.HAND_MAX) {
+            const excess = g.handCount - RecruitAction.HAND_MAX;
+            this.bga.statusBar.addActionButton(
+                `Discard ${excess} down to ${RecruitAction.HAND_MAX}`,
+                () => this.onDiscardToSix()
+            );
+        }
+
+        // 5/6. The completion is mutually exclusive (rulebook p.7: forfeit OR take
+        //       sub-actions, not both): Forfeit is shown only while no sub-action
+        //       has been taken, End Action only once one has.
+        if (!this._subactionTaken) {
+            this.bga.statusBar.addActionButton(_('Forfeit'), () => this.onForfeit());
+        } else {
+            this.bga.statusBar.addActionButton(_('End Action'), () => this.onEndAction());
+        }
+    }
+
+    // ---- Sub-action handlers (status-bar buttons) -------------------------
+
+    /**
+     * Open the draw-selection overlay (actDrawFollowers, step 1).
+     */
+    onDrawFollowers() {
+        this.openDrawPopup();
+    }
+
+    /**
+     * Open the play overlay (actPlayFollower, step 2): pick a hand card to play.
+     */
+    onPlayFollower() {
+        this.openPlayPopup();
+    }
+
+    /**
+     * Open the row-discard overlay (actDiscardFollowerRow, the 8th room-maker).
+     */
+    onDiscardFollowerRow() {
+        this.openRowDiscardPopup();
+    }
+
+    /**
+     * Open the discard-to-six overlay (actDiscardToSix, step 3).
+     */
+    onDiscardToSix() {
+        this.openDiscardToSixPopup();
+    }
+
+    // (Forfeit / End Action are inherited from ActionStateBase: onForfeit /
+    //  onEndAction. The completion is chosen in renderActionButtons via the
+    //  _subactionTaken gate.)
+
+    // ---- The play cost (rulebook p.9 step 2) — mirrors FollowerCards -------
+
+    /**
+     * The cost of playing a Follower at the current power with `rowCount`
+     * followers already in the Row (rulebook p.9 step 2): the Coins by power (p1 →
+     * 2, p2 → 1, p3 → free) plus the +1 Influence from the 4th Follower onward
+     * (even when the play is otherwise free). Mirrors FollowerCards::totalPlayCost
+     * (the single source of truth on the backend) so the front-end label / gate
+     * cannot diverge from the cost the backend charges.
+     *
+     * @returns {{coins: number, influence: number}}
+     */
+    _playCost() {
+        return {
+            coins: RecruitAction.playCoinCost(this._gates.power),
+            influence: RecruitAction.playInfluenceCost(this._gates.rowCount),
+        };
+    }
+
+    /**
+     * The Coin cost to play a Follower at a given power (rulebook p.9 step 2):
+     * power 1 → 2 Coins, power 2 → 1 Coin, power 3 → free. A null / sub-1 power
+     * falls back to the 2-Coin cost and an over-3 power to the free cost (power is
+     * capped at 3, so these are defensive). Mirrors FollowerCards::playCoinCost.
+     *
+     * @param {number|null} power the Recruit action's power (1..3)
+     * @returns {number} the Coins to pay to play a Follower at that power (0/1/2)
+     */
+    static playCoinCost(power) {
+        if (power == null || power <= 1) {
+            return 2;
+        }
+        if (power >= 3) {
+            return 0;
+        }
+        return 1; // power 2
+    }
+
+    /**
+     * The extra Influence cost of playing a Follower when `rowCount` followers are
+     * already in the Row (rulebook p.9 step 2: "Starting with your 4th Follower
+     * Card, you must pay an additional cost of 1 Influence each time you play a new
+     * Follower. You must pay this even if your Follower was otherwise free to
+     * play"). The 1st / 2nd / 3rd Follower cost no Influence; the 4th (and every
+     * card after) costs 1, regardless of power. Mirrors
+     * FollowerCards::playInfluenceCost.
+     *
+     * @param {number} rowCount followers already in the player's Follower Row
+     * @returns {number} 1 (pay +1 Influence) if the next play is the 4th+ Follower, else 0
+     */
+    static playInfluenceCost(rowCount) {
+        return rowCount + 1 >= 4 ? 1 : 0;
+    }
+
+    /**
+     * The human-readable play cost for a status-bar label (e.g. "2 Coins", "1
+     * Coin + 1 Influence", "free"). A plain string (the numbers are variables, so
+     * they are interpolated rather than passed through a _() template).
+     *
+     * @param {{coins: number, influence: number}} cost
+     * @returns {string}
+     */
+    _playCostLabel(cost) {
+        const parts = [];
+        if (cost.coins > 0) {
+            parts.push(cost.coins === 1 ? '1 Coin' : cost.coins + ' Coins');
+        }
+        if (cost.influence > 0) {
+            parts.push(cost.influence === 1 ? '1 Influence' : cost.influence + ' Influence');
+        }
+        return parts.length ? parts.join(' + ') : 'free';
+    }
+
+    // ---- Overlays (draw / play / row-discard / discard-to-six) -------------
+
+    /**
+     * Build the full-screen Recruit overlay scaffolding (reusing the hand-reveal
+     * popup's styling, exactly like TradeAction._buildTradePopup): a backdrop
+     * (click to close), a panel with a title and a close button. The caller
+     * appends its content (and, for the select-then-confirm popups, a confirm
+     * footer) to the returned panel. Wires the close-on-backdrop / close-on-Escape
+     * behaviour and tracks the overlay on the instance so closePopup() can remove
+     * it. Any already-open Recruit overlay or hand-reveal popup is closed first
+     * (one overlay at a time, so they never stack).
+     *
+     * @param {string} title the popup's title
+     * @returns {HTMLElement} the panel element (append content to it)
+     */
+    _buildRecruitPopup(title) {
+        this.closePopup();
+        // Also close the hand-reveal popup if open, so the two body overlays
+        // never stack.
+        this.game.closeFollowerHandPopup();
+
+        const popup = document.createElement('div');
+        popup.className = 'nr-follower-hand-popup';
+
+        // The backdrop (clicking it closes the popup).
+        const backdrop = document.createElement('div');
+        backdrop.className = 'nr-follower-hand-popup-backdrop';
+        backdrop.addEventListener('click', () => this.closePopup());
+        popup.appendChild(backdrop);
+
+        const panel = document.createElement('div');
+        panel.className = 'nr-follower-hand-popup-panel';
+
+        const header = document.createElement('div');
+        header.className = 'nr-follower-hand-popup-header';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'nr-follower-hand-popup-title';
+        titleEl.textContent = title;
+        header.appendChild(titleEl);
+        const close = document.createElement('button');
+        close.className = 'nr-follower-hand-popup-close';
+        close.type = 'button';
+        close.textContent = '×';
+        close.title = _('Close');
+        close.addEventListener('click', () => this.closePopup());
+        header.appendChild(close);
+        panel.appendChild(header);
+
+        popup.appendChild(panel);
+        document.body.appendChild(popup);
+
+        // Escape closes the popup (only while it is open); keep the handler so
+        // closePopup() can remove it.
+        const onKeydown = (e) => {
+            if (e.key === 'Escape') {
+                this.closePopup();
+            }
+        };
+        document.addEventListener('keydown', onKeydown);
+        this._popup = popup;
+        this._popupKeydown = onKeydown;
+
+        return panel;
+    }
+
+    /**
+     * Close the open Recruit overlay (the draw / play / row-discard /
+     * discard-to-six popup) if any, removing the overlay and its Escape listener.
+     * Idempotent.
+     */
+    closePopup() {
+        if (this._popup) {
+            this._popup.remove();
+            this._popup = null;
+        }
+        if (this._popupKeydown) {
+            document.removeEventListener('keydown', this._popupKeydown);
+            this._popupKeydown = null;
+        }
+    }
+
+    // ---- Draw popup (actDrawFollowers, step 1) ---------------------------
+
+    /**
+     * Open the draw-selection overlay (actDrawFollowers, rulebook p.9 step 1):
+     * draw `power` Follower Cards, the player picking the specific Offer cards to
+     * take (face up, the 4 offer slots) and the REST from the face-down draw deck
+     * (drawn from the top — the player does not choose which deck cards). The two
+     * must sum to the power; the offer is NOT refilled (the per-turn refill is at
+     * turn end, p.9). The player toggles 0..power Offer cards (a click beyond the
+     * power is ignored), a running line shows "Take X from the Offer, (power - X)
+     * from the deck", and the confirm button (disabled until 0 ≤ X ≤ power and the
+     * deck + discard can supply the rest) sends the picked Offer cards as a JSON
+     * string (the backend's #[JsonParam] decodes it to an array) with deckCount =
+     * power - X. Closes (cancels) on the backdrop, the close button, or Escape.
+     */
+    openDrawPopup() {
+        const power = this._gates.power;
+        if (power == null) {
+            // Defensive: the status-bar button is only shown with a real power; a
+            // null power here would make the gate uncomputable.
+            return;
+        }
+        const offer = this.game.followerOfferCards();
+        // The cards available from the deck (the face-down deck PLUS the shared
+        // discard pile, which the backend reshuffles into a new deck when the
+        // deck is short — rulebook p.9). The confirm is disabled when the rest
+        // (power - X) exceeds this, so the player cannot request an impossible draw.
+        const deckAvailable = this.game.followerDeckCount() + this.game.followerDiscardCount();
+
+        const drawLabel = power === 1
+            ? 'Draw 1 Follower Card'
+            : `Draw ${power} Follower Cards`;
+        const panel = this._buildRecruitPopup(_(drawLabel));
+
+        // The running "Take X from the Offer, Y from the deck" line (the deck
+        // count is face-down, so it is shown so the player can plan the split).
+        const info = document.createElement('div');
+        info.className = 'nr-recruit-popup-info';
+        panel.appendChild(info);
+
+        // The selectable Offer cards (the player's view: face up, the 4 slots).
+        const content = document.createElement('div');
+        content.className = 'nr-follower-hand-popup-cards';
+        panel.appendChild(content);
+
+        // The confirm footer (enabled while the selection sums to a valid draw).
+        const footer = document.createElement('div');
+        footer.className = 'nr-trade-popup-footer';
+        const confirm = document.createElement('button');
+        confirm.className = 'nr-trade-popup-confirm';
+        confirm.type = 'button';
+        confirm.textContent = _(drawLabel);
+        footer.appendChild(confirm);
+        panel.appendChild(footer);
+
+        // The selection (a Set, in selection order) and the rendered card
+        // elements, keyed by card id.
+        const selected = new Set();
+        const cardEls = new Map();
+
+        // Re-sync the running line, the visual selection (the highlight ring + the
+        // 1./2./… badges) and the confirm button's enabled state after every toggle.
+        const refresh = () => {
+            const fromOffer = selected.size;
+            const fromDeck = power - fromOffer;
+            const deckCount = this.game.followerDeckCount();
+            info.textContent =
+                `Take ${fromOffer} from the Offer, ${fromDeck} from the deck ` +
+                `(deck has ${deckCount} ${deckCount === 1 ? 'card' : 'cards'})`;
+            // The selection is always ≤ power (a click beyond it is ignored), so
+            // the only gate is that the deck can supply the rest.
+            confirm.disabled = fromDeck > deckAvailable;
+            cardEls.forEach((el) => {
+                el.querySelector('.nr-trade-select-badge')?.remove();
+                el.classList.remove('nr-trade-selected');
+            });
+            let n = 1;
+            selected.forEach((id) => {
+                const el = cardEls.get(id);
+                if (!el) {
+                    return;
+                }
+                el.classList.add('nr-trade-selected');
+                const badge = document.createElement('span');
+                badge.className = 'nr-trade-select-badge';
+                badge.textContent = String(n++);
+                el.appendChild(badge);
+            });
+        };
+
+        // Confirm: send the picked Offer cards (selection order) as a JSON string
+        // (the backend's #[JsonParam] decodes it to an array) with deckCount =
+        // power - X. On success the "recruitDeckChanged" / "recruitChanged"
+        // notifications re-render the offer / deck / hand and the buttons.
+        confirm.addEventListener('click', () => {
+            if (confirm.disabled) {
+                return;
+            }
+            const chosen = [...selected];
+            const deckCount = power - chosen.length;
+            this.closePopup();
+            this.bga.actions.performAction('actDrawFollowers', {
+                offerCards: JSON.stringify(chosen),
+                deckCount,
+            });
+        });
+
+        offer.forEach((card) => {
+            const el = this.game.createFollowerCard(card, 'nr-follower-card nr-trade-selectable');
+            el.addEventListener('click', () => {
+                if (selected.has(card.id)) {
+                    selected.delete(card.id);
+                } else if (selected.size < power) {
+                    // A click beyond the power is ignored (the draw is exactly
+                    // `power` cards).
+                    selected.add(card.id);
+                }
+                refresh();
+            });
+            cardEls.set(card.id, el);
+            content.appendChild(el);
+        });
+
+        if (offer.length === 0) {
+            // An empty offer (all 4 taken by earlier Recruits): draw all from the
+            // deck. The confirm is still usable (X = 0, the rest from the deck).
+            const empty = document.createElement('div');
+            empty.className = 'nr-follower-hand-popup-empty';
+            empty.textContent = _('The Follower Offer is empty — draw all from the deck');
+            content.appendChild(empty);
+        }
+
+        refresh();
+    }
+
+    // ---- Play popup (actPlayFollower, step 2) ---------------------------
+
+    /**
+     * Open the play overlay (actPlayFollower, rulebook p.9 step 2): the player's
+     * own hand (face up — the backend never blanks the owner's hand) as clickable
+     * cards; clicking one plays it face up into the Follower Row, paying the cost
+     * (by power + the 4th-onward Influence, shown in the title). Click-to-play
+     * (like the Trade purchase popup — one card, the cost is uniform, so a single
+     * click plays it and closes the popup). On success the "resourcesChanged" (the
+     * spent Coins / Influence), "recruitDeckChanged" (the hand → row move) and
+     * "recruitChanged" notifications redraw the board, the deck and the buttons.
+     * Closes (cancels) on the backdrop, the close button, or Escape.
+     */
+    openPlayPopup() {
+        const meId = Number((this.game.gamedatas && this.game.gamedatas.me) || 0);
+        // The hand is the player's own (face-up); a hidden card is never in the
+        // owner's hand, but filter defensively (mirrors the hand-reveal popup).
+        const cards = this.game.followerHandCards(meId).filter(
+            (c) => c.id !== Game.FOLLOWER_HIDDEN_ID
+        );
+        if (cards.length === 0) {
+            // The status-bar button is already gated by handCount ≥ 1; be
+            // defensive if a refresh left the gate stale.
+            return;
+        }
+
+        const cost = this._playCost();
+        const panel = this._buildRecruitPopup(
+            `Play a Follower (${this._playCostLabel(cost)})`
+        );
+
+        const content = document.createElement('div');
+        content.className = 'nr-follower-hand-popup-cards';
+        panel.appendChild(content);
+
+        cards.forEach((card) => {
+            const el = this.game.createFollowerCard(card, 'nr-follower-card nr-trade-selectable');
+            // Click-to-play: play this card and close (the cost is shown in the
+            // title, so the player knows before clicking).
+            el.addEventListener('click', () => {
+                this.closePopup();
+                this.bga.actions.performAction('actPlayFollower', { followerId: card.id });
+            });
+            content.appendChild(el);
+        });
+    }
+
+    // ---- Row-discard popup (actDiscardFollowerRow, the 8th room-maker) ---
+
+    /**
+     * Open the row-discard overlay (actDiscardFollowerRow, rulebook p.9 step 2:
+     * "If you wish to play your 8th Follower Card, you must first place one of your
+     * other played Followers in the Follower discard pile"): the player's Follower
+     * Row (face up, public to all players) as clickable cards; clicking one
+     * discards it to the shared discard pile (and repacks the Row), freeing a slot
+     * for an 8th play. Click-to-discard (like the play popup — one card). Shown
+     * while the Row is full (≥ ROW_MAX) — the status-bar button is gated there. On
+     * success the "recruitDeckChanged" (the row shrank / repacked) and
+     * "recruitChanged" notifications redraw the Row and the buttons (the Row now
+     * has room, so "Play a Follower" re-opens). Closes (cancels) on the backdrop,
+     * the close button, or Escape.
+     */
+    openRowDiscardPopup() {
+        const meId = Number((this.game.gamedatas && this.game.gamedatas.me) || 0);
+        const cards = this.game.followerRowCards(meId);
+        if (cards.length === 0) {
+            // The status-bar button is already gated by rowCount ≥ ROW_MAX; be
+            // defensive if a refresh left the gate stale.
+            return;
+        }
+
+        const panel = this._buildRecruitPopup(_('Discard a Follower from your Row'));
+
+        const content = document.createElement('div');
+        content.className = 'nr-follower-hand-popup-cards';
+        panel.appendChild(content);
+
+        cards.forEach((card) => {
+            const el = this.game.createFollowerCard(card, 'nr-follower-card nr-trade-selectable');
+            // Click-to-discard: discard this Row card and close.
+            el.addEventListener('click', () => {
+                this.closePopup();
+                this.bga.actions.performAction('actDiscardFollowerRow', { followerId: card.id });
+            });
+            content.appendChild(el);
+        });
+    }
+
+    // ---- Discard-to-six popup (actDiscardToSix, step 3) ------------------
+
+    /**
+     * Open the discard-to-six overlay (actDiscardToSix, rulebook p.9 step 3: "If
+     * you have more than 6 Follower Cards in your hand, discard down to 6 by
+     * placing excess cards in the discard pile"): the player's own hand (face up)
+     * as SELECTABLE cards; the player toggles exactly the excess (handCount -
+     * HAND_MAX — a selected card gains a highlight ring + a 1./2./… order badge, a
+     * click beyond the excess is ignored, the confirm button stays disabled until
+     * exactly the excess is chosen), then confirms to discard them to the shared
+     * discard pile (the hand is repacked). The excess is sent as a JSON string (the
+     * backend's #[JsonParam]). Shown while the hand is over the cap (> HAND_MAX) —
+     * the status-bar button is gated there. On success the "recruitDeckChanged" (
+     * the hand shrank) and "recruitChanged" notifications redraw the hand and the
+     * buttons. Closes (cancels) on the backdrop, the close button, or Escape.
+     */
+    openDiscardToSixPopup() {
+        const meId = Number((this.game.gamedatas && this.game.gamedatas.me) || 0);
+        const cards = this.game.followerHandCards(meId).filter(
+            (c) => c.id !== Game.FOLLOWER_HIDDEN_ID
+        );
+        const excess = this._gates.handCount - RecruitAction.HAND_MAX;
+        if (excess <= 0 || cards.length === 0) {
+            // The status-bar button is already gated by handCount > HAND_MAX; be
+            // defensive if a refresh left the gate stale.
+            return;
+        }
+
+        const panel = this._buildRecruitPopup(
+            `Discard ${excess} down to ${RecruitAction.HAND_MAX}`
+        );
+
+        // The selectable cards (the player's own hand, face-up).
+        const content = document.createElement('div');
+        content.className = 'nr-follower-hand-popup-cards';
+        panel.appendChild(content);
+
+        // The confirm footer (enabled only when exactly the excess is selected).
+        const footer = document.createElement('div');
+        footer.className = 'nr-trade-popup-footer';
+        const confirm = document.createElement('button');
+        confirm.className = 'nr-trade-popup-confirm';
+        confirm.type = 'button';
+        confirm.textContent =
+            `Discard ${excess} Follower Card${excess === 1 ? '' : 's'}`;
+        footer.appendChild(confirm);
+        panel.appendChild(footer);
+
+        // The selection (a Set, in selection order) and the rendered card
+        // elements, keyed by card id.
+        const selected = new Set();
+        const cardEls = new Map();
+
+        // Re-sync the visual selection (the 1./2./… badges + the highlight ring)
+        // and the confirm button's enabled state after every toggle.
+        const refresh = () => {
+            confirm.disabled = selected.size !== excess;
+            cardEls.forEach((el) => {
+                el.querySelector('.nr-trade-select-badge')?.remove();
+                el.classList.remove('nr-trade-selected');
+            });
+            let n = 1;
+            selected.forEach((id) => {
+                const el = cardEls.get(id);
+                if (!el) {
+                    return;
+                }
+                el.classList.add('nr-trade-selected');
+                const badge = document.createElement('span');
+                badge.className = 'nr-trade-select-badge';
+                badge.textContent = String(n++);
+                el.appendChild(badge);
+            });
+        };
+
+        // Confirm: send the excess chosen cards (selection order) as a JSON string
+        // (the backend's #[JsonParam] decodes it to an array) and close. On
+        // success the "recruitDeckChanged" / "recruitChanged" notifications
+        // re-render the hand and the buttons.
+        confirm.addEventListener('click', () => {
+            if (selected.size !== excess) {
+                return;
+            }
+            const chosen = [...selected];
+            this.closePopup();
+            this.bga.actions.performAction('actDiscardToSix', { cards: JSON.stringify(chosen) });
+        });
+
+        cards.forEach((card) => {
+            const el = this.game.createFollowerCard(card, 'nr-follower-card nr-trade-selectable');
+            el.addEventListener('click', () => {
+                if (selected.has(card.id)) {
+                    selected.delete(card.id);
+                } else if (selected.size < excess) {
+                    // A click beyond the excess is ignored (discard exactly the
+                    // excess down to the cap).
+                    selected.add(card.id);
+                }
+                refresh();
+            });
+            cardEls.set(card.id, el);
+            content.appendChild(el);
+        });
+
+        refresh();
+    }
+
+    /**
+     * The Recruit button gates from an args object (getArgs / the
+     * "recruitChanged" notification). Shared by onEnteringState and
+     * notif_recruitChanged.
+     *
+     * @param {{power: number|null, handCount: number, rowCount: number, coins: number, influence: number, drawn: boolean}} args
+     * @returns {{power: number|null, handCount: number, rowCount: number, coins: number, influence: number, drawn: boolean}}
+     */
+    _gatesFromArgs(args) {
+        return {
+            power: args.power == null ? null : Number(args.power),
+            handCount: Number(args.handCount) || 0,
+            rowCount: Number(args.rowCount) || 0,
+            coins: Number(args.coins) || 0,
+            influence: Number(args.influence) || 0,
+            drawn: !!args.drawn,
+        };
     }
 }
 
@@ -1823,9 +2554,12 @@ export class Game {
 
         // Set up the Follower Offer (4 face-up cards in the bottom-left slots)
         // and the face-down draw-deck pile above it. A persistent board layer,
-        // like the action tiles and the Emperor figure. TODO (Recruit action,
-        // later): make the offer clickable and the deck drawable, and re-render
-        // via a "followerMoved" notification after a Recruit / offer refill.
+        // like the action tiles and the Emperor figure. The Recruit action draws
+        // from the offer via a popup (RecruitAction::openDrawPopup, not by clicking
+        // these board cards, so they stay display-only), and the offer / deck are
+        // re-rendered after a Recruit by the "recruitDeckChanged" notification
+        // (notif_recruitDeckChanged → setupFollowerOffer). The per-turn offer
+        // refill is a later step.
         this.setupFollowerOffer();
 
         // Set up the Hippodrome (the chariot-race area, above the Follower area):
@@ -2718,14 +3452,30 @@ export class Game {
     /**
      * The number of cards in the Follower draw deck (location = "deck") — the
      * face-down pile shown above the offer. This is the count badge on the deck
-     * pile and its hover text; the Recruit action (a later step) will draw from
-     * it.
+     * pile and its hover text; the Recruit action draws from it (see
+     * RecruitAction::openDrawPopup).
      *
      * @returns {number}
      */
     followerDeckCount() {
         const deck = (this.gamedatas && this.gamedatas.followerDeck) || [];
         return deck.filter((c) => c.location === 'deck').length;
+    }
+
+    /**
+     * The number of Follower Cards in the shared discard pile (location =
+     * "discard"). The Recruit draw (actDrawFollowers) reshuffles this pile into a
+     * new draw deck when the deck is short (rulebook p.9: "If you ever run out of
+     * Follower cards, shuffle all the discarded Followers to form a new draw
+     * deck"), so the front end's draw popup gates its confirm on deck + discard ≥
+     * the cards to draw from the deck. The discard pile itself is not visualized
+     * (it feeds the reshuffle only).
+     *
+     * @returns {number}
+     */
+    followerDiscardCount() {
+        const deck = (this.gamedatas && this.gamedatas.followerDeck) || [];
+        return deck.filter((c) => c.location === 'discard').length;
     }
 
     // ---- Follower Offer + draw-deck pile (main board, bottom-left) ----------
@@ -2743,11 +3493,14 @@ export class Game {
     //     img/follower-card-back.png) shown above and to the left of the offer,
     //     scaled a little smaller (FOLLOWER_DECK_SCALE), with a count badge.
     //
-    // TODO (Recruit action, a later step): make the offer cards clickable (a
-    // player may take an offer card into their hand at their power level) and the
-    // deck drawable, and add a "followerMoved" notification to re-render the
-    // offer / deck (and the affected player's row/hand) after a Recruit. The
-    // Follower-offer refill (per turn / per round) is also a later step.
+    // The Recruit action (now implemented, RecruitAction) draws from the offer via
+    // a popup (openDrawPopup — it does NOT click these board cards, so they stay
+    // display-only) and the deck, and the offer / deck (and the affected player's
+    // row / hand) are re-rendered after a Recruit by the "recruitDeckChanged"
+    // notification (notif_recruitDeckChanged → setupFollowerOffer +
+    // _rebuildPlayerBoard), not a "followerMoved" one. The per-turn / per-round
+    // Follower-offer refill is still a later step (rulebook p.9: at turn end,
+    // slide the offer left to fill gaps and refill from the top of the deck).
 
     /**
      * Set up the Follower Offer (4 face-up cards) and the face-down draw-deck
@@ -2767,10 +3520,11 @@ export class Game {
      * (gamedatas.followerDeck, location = "offer", sorted by offer slot); the
      * slot position (FOLLOWER_OFFER_*) is a fixed part of the printed board.
      * Idempotent: any previously rendered offer cards are removed first, so a
-     * setup re-run (or a future "followerMoved" notification) does not leave a
+     * setup re-run (or the "recruitDeckChanged" notification) does not leave a
      * stale card behind.
      *
-     * TODO (Recruit action, later): make these cards clickable.
+     * These board offer cards are display-only: the Recruit action draws from the
+     * offer via a popup (RecruitAction::openDrawPopup), not by clicking them.
      */
     renderFollowerOffer() {
         const board = document.getElementById('nr-board');
@@ -2807,13 +3561,14 @@ export class Game {
      * img/follower-card-back.png) just above and to the left of the offer, scaled
      * a little smaller (FOLLOWER_DECK_SCALE). A count badge shows how many cards
      * remain (followerDeckCount); the hover text spells it out. The pile is a
-     * display-only face-down stack for now (like the Emperor stack back); the
-     * Recruit action (a later step) will draw from it.
+     * display-only face-down stack (like the Emperor stack back): the Recruit
+     * action draws from it via a popup (RecruitAction::openDrawPopup), not by
+     * clicking it, and the pile is re-rendered by the "recruitDeckChanged"
+     * notification (setupFollowerOffer).
      *
      * Idempotent: the previous deck element (id "nr-follower-deck") is removed
-     * first, so a setup re-run does not leave a stale pile behind.
-     *
-     * TODO (Recruit action, later): drawing from this deck.
+     * first, so a setup re-run (or the "recruitDeckChanged" notification) does not
+     * leave a stale pile behind.
      */
     renderFollowerDeck() {
         const board = document.getElementById('nr-board');
@@ -3709,6 +4464,95 @@ export class Game {
         this.tradeAction._subactionTaken = !!args.subactionTaken;
         this.tradeAction._gates = this.tradeAction._gatesFromArgs(args);
         this.tradeAction.renderActionButtons(isActive);
+    }
+
+    /**
+     * Handle the "recruitChanged" notification: a Recruit sub-action (draw / play
+     * / row-discard / discard-to-six) STAYS in the Recruit sub-state (no state
+     * transition), so the framework does NOT re-run onEnteringState; the status-bar
+     * buttons must be re-rendered here with the fresh gates the backend re-sends
+     * (power / handCount / rowCount / coins / influence / drawn, plus
+     * subactionTaken) — so a used "Draw N" vanishes, "Play a Follower" / "Discard a
+     * Follower (from Row)" / "Discard N down to 6" re-check their gates, and the
+     * Forfeit / End-Action switch flips (Forfeit closes, End Action opens, the
+     * moment the first sub-action is taken). The board / deck is redrawn separately
+     * by the "recruitDeckChanged" notification; the player board (a play's spent
+     * Coins / Influence) by the "resourcesChanged" notification (the same payloads
+     * the backend sends alongside this one).
+     *
+     * @param {{playerId: number, power: number|null, handCount: number, rowCount: number, coins: number, influence: number, drawn: boolean, subactionTaken: boolean}} args
+     */
+    async notif_recruitChanged(args) {
+        // The buttons are shown only to the acting player (the one whose Recruit
+        // action this is); a spectator re-renders nothing.
+        const isActive = Number(this.gamedatas && this.gamedatas.me) === Number(args.playerId);
+        // The fresh Forfeit / End-Action gate (a sub-action flips it), plus the
+        // button gates.
+        this.recruitAction._subactionTaken = !!args.subactionTaken;
+        this.recruitAction._gates = this.recruitAction._gatesFromArgs(args);
+        this.recruitAction.renderActionButtons(isActive);
+    }
+
+    /**
+     * Handle the "recruitDeckChanged" notification: a Recruit sub-action (draw /
+     * play / row-discard / discard-to-six) changed the follower_deck (the offer
+     * shrank, the draw deck shrank, a Follower moved hand → row, or cards went to
+     * the shared discard pile). The backend sends it in TWO parts (mirroring
+     * TradeAction's discard):
+     *   - PUBLIC (notify->all, every player): the acting player's id + the new hand
+     *     / row counts + the PUBLIC deck (getPublicFollowerDeckState — the offer,
+     *     the Follower Rows, the draw deck and the discard pile, with EVERY player's
+     *     hand blanked). A spectator redraws the public board from here, keeping
+     *     their own hand (which is not in the public deck) — a spectator never sees
+     *     a hand face.
+     *   - PRIVATE (notify->player, the acting player only): their fresh full deck
+     *     (getFollowerDeckState for themselves, their own hand face-up), so their
+     *     hand popup and the "Hand (N)" badge stay current.
+     *
+     * The acting player receives BOTH parts (the public first, the private last),
+     * so replacing gamedatas.followerDeck wholesale on each leaves their own hand
+     * face-up (the private part wins). A spectator receives only the public part,
+     * so the merge keeps their own hand (from the current gamedatas.followerDeck)
+     * and replaces everything else (the offer / rows / deck / discard) with the
+     * public part. Then the board (the offer + the face-down deck pile) and the
+     * affected player's board (the Follower Row + the hand badge) are redrawn. The
+     * spent Coins / Influence (a play) are redrawn by the "resourcesChanged"
+     * notification; the status-bar buttons by "recruitChanged".
+     *
+     * @param {{playerId: number, handCount: number, rowCount: number, followerDeck: FollowerDeckCard[]}} args
+     */
+    async notif_recruitDeckChanged(args) {
+        if (!Array.isArray(args.followerDeck)) {
+            return;
+        }
+        const playerId = Number(args.playerId);
+        const meId = Number(this.gamedatas && this.gamedatas.me) || 0;
+
+        if (playerId === meId) {
+            // The acting player: the private part (their own hand face-up) is the
+            // authority and arrives last, so replace wholesale (the public part is
+            // a transient that the private part overwrites in the same tick).
+            this.gamedatas.followerDeck = args.followerDeck;
+        } else {
+            // A spectator: the public part blanks every hand, so keep their own
+            // hand (face up, from the current deck — a spectator is never the
+            // acting player, so their hand is unchanged by this action) and replace
+            // everything else (the offer / rows / deck / discard) with the public
+            // part.
+            const myHand = (this.gamedatas.followerDeck || []).filter(
+                (c) => c.location === 'hand' && Number(c.ownerPlayerId) === meId
+            );
+            this.gamedatas.followerDeck = args.followerDeck
+                .filter((c) => !(c.location === 'hand' && Number(c.ownerPlayerId) === meId))
+                .concat(myHand);
+        }
+
+        // Redraw the public board (the offer + the face-down deck pile) and the
+        // affected player's board (the Follower Row + the hand badge). Both are
+        // idempotent (setupFollowerOffer / _rebuildPlayerBoard clear before
+        // re-adding), so the two-pass redraw for the acting player is harmless.
+        this.setupFollowerOffer();
+        this._rebuildPlayerBoard(playerId);
     }
 
     /**

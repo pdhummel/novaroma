@@ -188,9 +188,17 @@ namespace Bga\GameFramework {
 
             // Hand ids (Trade validation) or hand rows (re-pack read), both
             // over location = 'hand' + owner, ordered by location_arg. Dispatch
-            // on which projection the SELECT carries. array_values re-indexes to
-            // 0..n-1 (a single-argument array_map would otherwise preserve the
-            // card-id keys, unlike the real framework's sequential rows).
+            // on which projection the SELECT carries.
+            //
+            // The real framework's getCollectionFromDb returns the rows KEYED BY
+            // THE FIRST SELECT COLUMN (follower_id_str), NOT a sequential 0..n-1
+            // list — so the 2-column repack read is returned keyed by
+            // follower_id_str here too (mirrors reality; a regression where
+            // repackIndexes trusts the foreach key as the new index is caught
+            // because the key is then the card id, producing
+            // "SET location_arg = follower-<slug>"). The 1-column id reads use
+            // array_values because their consumer (followerHandCardIds) array_maps
+            // over the values regardless of the key.
             if (preg_match("/SELECT\s+follower_id_str(?:,\s*location_arg)?\s+FROM\s+follower_deck\s+WHERE\s+location\s*=\s*'hand'\s+AND\s+owner_player_id\s*=\s*(\d+)(?:\s+ORDER BY\s+location_arg)?/i", $sql, $m)) {
                 $owner = (int) $m[1];
                 $rows = array_filter(
@@ -201,10 +209,16 @@ namespace Bga\GameFramework {
                 if (preg_match('/SELECT\s+follower_id_str\s+FROM\s+follower_deck/i', $sql)) {
                     return array_values(array_map(static fn (array $r) => ['follower_id_str' => $r['follower_id_str']], $rows));
                 }
-                return array_values(array_map(
-                    static fn (array $r) => ['follower_id_str' => $r['follower_id_str'], 'location_arg' => $r['location_arg']],
-                    $rows
-                ));
+                // Keyed by follower_id_str (like the real framework): repackIndexes
+                // must use an explicit counter for the new index, NOT this key.
+                $indexed = [];
+                foreach ($rows as $r) {
+                    $indexed[$r['follower_id_str']] = [
+                        'follower_id_str' => $r['follower_id_str'],
+                        'location_arg'    => $r['location_arg'],
+                    ];
+                }
+                return $indexed;
             }
 
             // getFollowerDeckState projection (all 40 columns, full deck).

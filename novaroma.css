@@ -1187,6 +1187,37 @@
     font: 600 12px/1.1 system-ui, sans-serif;
 }
 
+/* ============ Recruit action overlays (draw / play / row-discard / discard) ===
+ *
+ * Four full-screen overlays opened from the Recruit action's status-bar buttons
+ * (Game.js RecruitAction), reusing the hand-reveal popup's styling (the same
+ * .nr-follower-hand-popup* classes) AND the Trade action's card-select classes
+ * (.nr-trade-selectable / .nr-trade-selected / .nr-trade-select-badge for a
+ * toggled card with a highlight ring + 1./2./… order badge, and
+ * .nr-trade-popup-footer / .nr-trade-popup-confirm for the confirm button) — they
+ * are the generic card-select UI the Trade action first defined, so Recruit
+ * reuses them rather than duplicating the rules (renaming would break the Trade
+ * front-end tests):
+ *   - the draw popup: the 4 face-up Offer cards as selectable cards (pick 0..power,
+ *     the rest drawn from the deck) with a running "Take X from the Offer, Y from
+ *     the deck" line (.nr-recruit-popup-info) and a confirm footer;
+ *   - the play popup: the player's own hand as clickable cards (click one to play
+ *     it — click-to-play, no confirm);
+ *   - the row-discard popup: the player's Follower Row as clickable cards (click
+ *     one to discard it — click-to-discard, no confirm);
+ *   - the discard-to-six popup: the player's own hand as selectable cards (pick
+ *     exactly the excess) with a confirm footer.
+ */
+
+/* The draw popup's running line ("Take X from the Offer, Y from the deck (deck
+ * has N cards)") — a centred hint between the header and the offer cards. */
+.nr-recruit-popup-info {
+    padding: 8px 12px;
+    font: 600 13px/1.3 system-ui, sans-serif;
+    color: rgba(255, 255, 255, 0.8);
+    text-align: center;
+}
+
 /* ============ Follower Offer + draw-deck pile (main board, bottom-left) ====
  *
  * Rendered on the main board (#nr-board) by Game.js setupFollowerOffer: the 4
@@ -1204,10 +1235,12 @@
  * sprite cell is the inline background-position); the deck pile is the single
  * img/follower-card-back.png (background-size 100% 100%).
  *
- * TODO (Recruit action, later): the offer cards become clickable (a player takes
- * an offer card into their hand at their power level) and the deck drawable; a
- * "followerMoved" notification would re-render them after a Recruit / offer
- * refill. For now they are display-only (cursor: default).
+ * The Recruit action (now implemented, Game.js RecruitAction) draws from this
+ * offer via a POPUP (openDrawPopup) — it does NOT click the board offer cards — so
+ * the board offer cards and the deck pile stay display-only (cursor: default).
+ * The offer / deck are re-rendered after a Recruit (and a later per-turn offer
+ * refill) by the "recruitDeckChanged" notification (Game.js
+ * notif_recruitDeckChanged → setupFollowerOffer), not a "followerMoved" one.
  */
 
 /* A face-up Follower Offer card (a cell of the img/follower-cards.jpg 9x5
@@ -1240,8 +1273,10 @@
 
 /* The face-down Follower draw-deck pile: a single img/follower-card-back.png,
  * shown just above and to the left of the offer, scaled a little smaller
- * (Game.FOLLOWER_DECK_SCALE, applied inline). A display-only pile for now (the
- * Recruit action, later, draws from it); the count badge shows how many remain. */
+ * (Game.FOLLOWER_DECK_SCALE, applied inline). A display-only pile (the Recruit
+ * action draws from it via a popup, not by clicking it — see the note above); the
+ * count badge shows how many remain, and it is re-rendered by the
+ * "recruitDeckChanged" notification (setupFollowerOffer). */
 .nr-follower-deck {
     position: absolute;
     background-image: url('img/follower-card-back.png');

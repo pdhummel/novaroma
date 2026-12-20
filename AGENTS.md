@@ -25,8 +25,8 @@ Never put a `;` inside a `COMMENT '...'` in `dbmodel.sql` — BGA splits on `;` 
 statement. Full detail in the **novaroma-backend** skill.
 
 ## Status
-Trade + Hippodrome chariots + Hippodrome wheels DONE. The 7 Forum actions (Upgrade / Petition / Recruit / Sail /
-Build / Race / Produce) are skeleton stubs (Race, id 46, is the wheel-movement TODO).
+Trade + Hippodrome chariots + Hippodrome wheels + Race (id 46) + Recruit (id 43) DONE. The remaining 5 Forum
+actions (Upgrade / Petition / Sail / Build / Produce) are skeleton stubs.
 
 ## Skills (deep reference — load on demand)
 - **novaroma-backend** — BGA PHP conventions & gotchas (states, notify API, action params, the forfeit gate, private
