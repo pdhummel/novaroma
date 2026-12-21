@@ -3923,13 +3923,21 @@ export class Game {
      * bottom so it reads even when the tile is small. Mirrors createFollowerCard.
      *
      * @param {EstateTileOfferTile} tile
-     * @param {string} [className] the tile element's class (default
-     *   "nr-estate-tile"); the offer passes "nr-estate-offer-tile".
+     * @param {string} [extraClass] an additional class added on top of the base
+     *   "nr-estate-tile" (default none); the board offer passes
+     *   "nr-estate-offer-tile", which in the CSS only ADDS a hover lift.
      * @returns {HTMLElement} the estate tile face element
      */
-    createEstateTile(tile, className = 'nr-estate-tile') {
+    createEstateTile(tile, extraClass = '') {
         const el = document.createElement('div');
-        el.className = className;
+        // The base class (nr-estate-tile) supplies the sprite styling (position,
+        // the background-image/background-size per data-broad-type, the centring
+        // transform); the extra class (if any) is added on top (e.g. the board
+        // offer's nr-estate-offer-tile, which only adds a hover lift). Both must
+        // be present — the base for the position + image, the extra for the
+        // variant — so the element must never carry only the extra: that would
+        // leave the tile unstyled (no position, no image) and invisible.
+        el.className = extraClass ? `nr-estate-tile ${extraClass}` : 'nr-estate-tile';
         el.dataset.tileId = tile.id;
         // data-broad-type selects the sprite sheet + its background-size in the
         // CSS (basic = img/basic-estate-tiles.png at 400% 600%; special =
