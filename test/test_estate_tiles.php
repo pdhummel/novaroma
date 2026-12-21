@@ -533,6 +533,197 @@ foreach ($tiles as $t) {
 assert_true($feAllOk, 'every tile has well-formed front-end render data', $failures, $checks);
 
 // ---------------------------------------------------------------------------
+// 9. The Upgrade Offer + supply placement (rulebook setup step 7): OFFER_BASIC
+//    basic + OFFER_SPECIAL special face up, the rest face-down stacks, and the
+//    SQL VALUES builder. The placement is deterministic from a given order (the
+//    same split as FollowerCards::buildRandomFollowerOrder vs ::followerDeck
+//    Placement), so a fixed order pins it exactly.
+// ---------------------------------------------------------------------------
+echo "\n[9] Upgrade Offer + supply placement (setup step 7)\n";
+
+assert_true(EstateTiles::OFFER_BASIC === 4, 'OFFER_BASIC is 4', $failures, $checks);
+assert_true(EstateTiles::OFFER_SPECIAL === 1, 'OFFER_SPECIAL is 1', $failures, $checks);
+assert_true(EstateTiles::LOCATION_OFFER === 'offer', 'LOCATION_OFFER is "offer"', $failures, $checks);
+assert_true(EstateTiles::LOCATION_STACK === 'stack', 'LOCATION_STACK is "stack"', $failures, $checks);
+
+// randomBasicOrder / randomSpecialOrder: a shuffle of every id of that pile
+// (no drops, no duplicates, exactly the catalog ids).
+$basicIds = array_map(static fn ($t) => $t['id'], EstateTiles::byBroadType(EstateTiles::TYPE_BASIC));
+$specialIds = array_map(static fn ($t) => $t['id'], EstateTiles::byBroadType(EstateTiles::TYPE_SPECIAL));
+$basicOrder = EstateTiles::randomBasicOrder();
+$specialOrder = EstateTiles::randomSpecialOrder();
+assert_true(count($basicOrder) === EstateTiles::BASIC_TOTAL, 'randomBasicOrder returns 23 ids', $failures, $checks);
+assert_true(count($specialOrder) === EstateTiles::SPECIAL_TOTAL, 'randomSpecialOrder returns 7 ids', $failures, $checks);
+assert_true(count($basicOrder) === count(array_unique($basicOrder)), 'randomBasicOrder has no duplicates', $failures, $checks);
+assert_true(count($specialOrder) === count(array_unique($specialOrder)), 'randomSpecialOrder has no duplicates', $failures, $checks);
+$sortedBasicOrder = $basicOrder;
+$sortedBasicIds = $basicIds;
+sort($sortedBasicOrder);
+sort($sortedBasicIds);
+assert_true($sortedBasicOrder === $sortedBasicIds, 'randomBasicOrder is exactly the 23 basic ids', $failures, $checks);
+$sortedSpecialOrder = $specialOrder;
+$sortedSpecialIds = $specialIds;
+sort($sortedSpecialOrder);
+sort($sortedSpecialIds);
+assert_true($sortedSpecialOrder === $sortedSpecialIds, 'randomSpecialOrder is exactly the 7 special ids', $failures, $checks);
+
+// A DETERMINISTIC order (catalog order, top first) pins the placement so the
+// offer/stack split and the slot assignment can be checked exactly.
+$dBasic = $basicIds;
+$dSpecial = $specialIds;
+$place = EstateTiles::supplyPlacement($dBasic, $dSpecial);
+assert_true(count($place) === EstateTiles::TOTAL, 'supplyPlacement returns 30 entries', $failures, $checks);
+
+// Every entry is well-formed with a valid id, and the 30 ids cover the catalog
+// exactly (no tile dropped or duplicated).
+$placeKeys = ['broadType', 'supplyPosition', 'id', 'name', 'kind', 'singleUse', 'facing', 'location', 'locationArg', 'bgPosX', 'bgPosY'];
+$placeKeysOk = true;
+$placeIds = [];
+foreach ($place as $p) {
+    foreach ($placeKeys as $k) {
+        if (!array_key_exists($k, $p)) {
+            $placeKeysOk = false;
+        }
+    }
+    if (!EstateTiles::isValidId($p['id'])) {
+        $placeKeysOk = false;
+    }
+    $placeIds[] = $p['id'];
+}
+assert_true($placeKeysOk, 'every placement entry is well-formed with a valid id', $failures, $checks);
+assert_true(count($placeIds) === count(array_unique($placeIds)), 'placement has no duplicate ids', $failures, $checks);
+assert_true(
+    count(array_diff(array_merge($basicIds, $specialIds), $placeIds)) === 0
+    && count(array_diff($placeIds, array_merge($basicIds, $specialIds))) === 0,
+    'placement covers exactly the 30 catalog tiles',
+    $failures,
+    $checks
+);
+
+// The offer/stack split: 5 offer (4 basic + 1 special), 25 stack (19 + 6).
+$offer = array_values(array_filter($place, static fn ($p) => $p['location'] === EstateTiles::LOCATION_OFFER));
+$stack = array_values(array_filter($place, static fn ($p) => $p['location'] === EstateTiles::LOCATION_STACK));
+assert_true(count($offer) === EstateTiles::OFFER_BASIC + EstateTiles::OFFER_SPECIAL, '5 offer tiles (4 basic + 1 special)', $failures, $checks);
+assert_true(count($stack) === EstateTiles::TOTAL - EstateTiles::OFFER_BASIC - EstateTiles::OFFER_SPECIAL, '25 stack tiles (19 basic + 6 special)', $failures, $checks);
+$offerBasic = array_values(array_filter($offer, static fn ($p) => $p['broadType'] === EstateTiles::TYPE_BASIC));
+$offerSpecial = array_values(array_filter($offer, static fn ($p) => $p['broadType'] === EstateTiles::TYPE_SPECIAL));
+$stackBasic = array_values(array_filter($stack, static fn ($p) => $p['broadType'] === EstateTiles::TYPE_BASIC));
+$stackSpecial = array_values(array_filter($stack, static fn ($p) => $p['broadType'] === EstateTiles::TYPE_SPECIAL));
+assert_true(count($offerBasic) === 4, '4 basic offer tiles', $failures, $checks);
+assert_true(count($offerSpecial) === 1, '1 special offer tile', $failures, $checks);
+assert_true(count($stackBasic) === 19, '19 basic stack tiles', $failures, $checks);
+assert_true(count($stackSpecial) === 6, '6 special stack tiles', $failures, $checks);
+
+// Offer tiles are face-up (facing 0), stack tiles face-down (facing 1). These
+// literals match PlayerBoard::FACING_UP / FACING_DOWN (kept literal so this test
+// needs no PlayerBoard).
+$offerFacingOk = true;
+$stackFacingOk = true;
+foreach ($offer as $p) {
+    if ($p['facing'] !== 0) {
+        $offerFacingOk = false;
+    }
+}
+foreach ($stack as $p) {
+    if ($p['facing'] !== 1) {
+        $stackFacingOk = false;
+    }
+}
+assert_true($offerFacingOk, 'every offer tile is face-up (facing 0)', $failures, $checks);
+assert_true($stackFacingOk, 'every stack tile is face-down (facing 1)', $failures, $checks);
+
+// The top N of each pile are the offer, in slot order (locationArg = position),
+// and the special offer is slot 0.
+$offerBasicByArg = [];
+foreach ($offerBasic as $p) {
+    $offerBasicByArg[(int) $p['locationArg']] = $p['id'];
+}
+assert_true(count($offerBasicByArg) === 4 && $offerBasicByArg === array_slice($dBasic, 0, 4), 'basic offer = top 4 of the basic pile, in slot order (locationArg 0-3)', $failures, $checks);
+assert_true(count($offerSpecial) === 1 && $offerSpecial[0]['id'] === $dSpecial[0] && (int) $offerSpecial[0]['locationArg'] === 0, 'special offer = top 1 of the special pile, slot 0', $failures, $checks);
+
+// supply_position is 0-based within each pile and contiguous (basic 0..22,
+// special 0..6).
+$basicPos = [];
+$specialPos = [];
+foreach ($place as $p) {
+    if ($p['broadType'] === EstateTiles::TYPE_BASIC) {
+        $basicPos[(int) $p['supplyPosition']] = true;
+    } else {
+        $specialPos[(int) $p['supplyPosition']] = true;
+    }
+}
+assert_true(count($basicPos) === 23 && min(array_keys($basicPos)) === 0 && max(array_keys($basicPos)) === 22, 'basic supply_position is 0..22', $failures, $checks);
+assert_true(count($specialPos) === 7 && min(array_keys($specialPos)) === 0 && max(array_keys($specialPos)) === 6, 'special supply_position is 0..6', $failures, $checks);
+
+// The sprite cell / kind / singleUse of a placement entry match the catalog's
+// frontEndTile (carried through verbatim).
+$posMatchOk = true;
+foreach ($place as $p) {
+    $fe = EstateTiles::frontEndTile($p['id']);
+    if ($p['bgPosX'] !== $fe['bgPosX'] || $p['bgPosY'] !== $fe['bgPosY']) {
+        $posMatchOk = false;
+    }
+    if ($p['kind'] !== $fe['kind'] || $p['singleUse'] !== $fe['singleUse'] || $p['name'] !== $fe['name']) {
+        $posMatchOk = false;
+    }
+}
+assert_true($posMatchOk, 'placement bgPosX/bgPosY/kind/singleUse/name match frontEndTile', $failures, $checks);
+
+// buildSupplyInsertValues: 30 tuples, one per tile, every id exactly once, and
+// the first / last tuples are the top basic offer and the bottom special stack.
+$sql = EstateTiles::buildSupplyInsertValues($place);
+assert_true($sql !== '', 'buildSupplyInsertValues is non-empty', $failures, $checks);
+$tuples = explode('),(', $sql);
+assert_true(count($tuples) === 30, '30 tuples in the INSERT VALUES', $failures, $checks);
+$idInSqlOk = true;
+foreach (array_merge($basicIds, $specialIds) as $id) {
+    if (substr_count($sql, "'$id'") !== 1) {
+        $idInSqlOk = false;
+    }
+}
+assert_true($idInSqlOk, 'every catalog id appears exactly once in the INSERT', $failures, $checks);
+// First tuple: the top basic offer tile, position 0, face-up, offer, slot 0.
+$feTop = EstateTiles::frontEndTile($dBasic[0]);
+$expectedFirst = sprintf(
+    "(0, 'basic', '%s', '%s', '%s', %d, 0, 'offer', 0,",
+    $dBasic[0],
+    addslashes((string) $feTop['name']),
+    (string) $feTop['kind'],
+    $feTop['singleUse'] ? 1 : 0
+);
+assert_true(str_starts_with($sql, $expectedFirst), 'first tuple is the top basic offer tile (position 0, face-up, slot 0)', $failures, $checks);
+// Last tuple: the bottom special stack tile, position 6, face-down, stack, arg 0.
+$feLast = EstateTiles::frontEndTile($dSpecial[count($dSpecial) - 1]);
+$lastTuple = trim(array_values($tuples)[count($tuples) - 1], '()');
+$expectedLast = sprintf(
+    "6, 'special', '%s', '%s', '%s', %d, 1, 'stack', 0,",
+    $dSpecial[count($dSpecial) - 1],
+    addslashes((string) $feLast['name']),
+    (string) $feLast['kind'],
+    $feLast['singleUse'] ? 1 : 0
+);
+assert_true(str_starts_with($lastTuple, $expectedLast), 'last tuple is the bottom special stack tile (position 6, face-down)', $failures, $checks);
+// The special offer (the only special offer) is present, face-up, slot 0.
+$feSpecialOffer = EstateTiles::frontEndTile($dSpecial[0]);
+$expectedSpecialOffer = sprintf(
+    "(0, 'special', '%s', '%s', '%s', %d, 0, 'offer', 0,",
+    $dSpecial[0],
+    addslashes((string) $feSpecialOffer['name']),
+    (string) $feSpecialOffer['kind'],
+    $feSpecialOffer['singleUse'] ? 1 : 0
+);
+assert_true(str_contains($sql, $expectedSpecialOffer), 'the special offer tuple is present (position 0, face-up, slot 0)', $failures, $checks);
+
+// An unknown id in the pile throws (a misconfigured shuffle is caught loudly).
+$throwsUnknown = false;
+try {
+    EstateTiles::supplyPlacement(array_merge($dBasic, ['estate-basic-nope']), $dSpecial);
+} catch (\RuntimeException $e) {
+    $throwsUnknown = true;
+}
+assert_true($throwsUnknown, 'supplyPlacement throws for an unknown tile id', $failures, $checks);
+
+// ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
 echo "\n== Summary: $checks checks, " . count($failures) . " failure(s) ==\n";

@@ -194,6 +194,36 @@ class EstateTiles
     public const ANIMAL_TOTAL = 6;
 
     // -------------------------------------------------------------------------
+    // The Upgrade Offer + supply (rulebook setup step 7).
+    //
+    // At game start the Basic and Special piles are shuffled SEPARATELY and the
+    // top tiles of each are shown face up in the Upgrade Offer on the main board
+    // (feature H, bottom-right) while the rest form the two face-down supply
+    // stacks. OFFER_BASIC / OFFER_SPECIAL are how many are shown per pile; the
+    // rest (BASIC_TOTAL - OFFER_BASIC = 19 basic, SPECIAL_TOTAL - OFFER_SPECIAL =
+    // 6 special) are the face-down stacks.
+    // -------------------------------------------------------------------------
+
+    /** Number of Basic tiles shown face up in the Upgrade Offer (rulebook step 7). */
+    public const OFFER_BASIC = 4;
+
+    /** Number of Special tiles shown face up in the Upgrade Offer (rulebook step 7). */
+    public const OFFER_SPECIAL = 1;
+
+    /**
+     * A tile shown face up in the Upgrade Offer (location = 'offer'). The offer
+     * is the 4 Basic + 1 Special face-up tiles a player may take during an
+     * Upgrade action.
+     */
+    public const LOCATION_OFFER = 'offer';
+
+    /**
+     * A tile in a face-down supply stack (location = 'stack'). The 19 remaining
+     * Basic and 6 remaining Special tiles, drawn from to refill the offer.
+     */
+    public const LOCATION_STACK = 'stack';
+
+    // -------------------------------------------------------------------------
     // The tile catalog (single source of truth).
     // -------------------------------------------------------------------------
     //
@@ -723,5 +753,184 @@ class EstateTiles
             'bgPosX'    => (float) $sprite['x'],
             'bgPosY'    => (float) $sprite['y'],
         ];
+    }
+
+    // -------------------------------------------------------------------------
+    // The Upgrade Offer + supply placement (rulebook setup step 7).
+    //
+    // Pure functions (no DB, mirroring FollowerCards): they turn a shuffled order
+    // of each pile into the per-tile placement the front end renders, and the SQL
+    // VALUES list Game::setupEstateTiles folds into one INSERT. The shuffle itself
+    // is random (randomBasicOrder / randomSpecialOrder); the placement and INSERT
+    // builders are deterministic from a given order, so the tests can pin a fixed
+    // order (the same split as FollowerCards::buildRandomFollowerOrder vs
+    // ::followerDeckPlacement).
+    // -------------------------------------------------------------------------
+
+    /**
+     * Shuffle the ids of the 23 Basic tiles (a random order, top first). The top
+     * OFFER_BASIC of the returned order become the face-up Basic offer; the rest
+     * are the Basic supply stack. Mirrors FollowerCards::buildRandomFollowerOrder.
+     *
+     * @return array<int, string> the 23 basic tile ids, shuffled
+     */
+    public static function randomBasicOrder(): array
+    {
+        $ids = array_map(
+            static fn (array $t): string => (string) $t['id'],
+            self::byBroadType(self::TYPE_BASIC)
+        );
+        shuffle($ids);
+        return $ids;
+    }
+
+    /**
+     * Shuffle the ids of the 7 Special tiles (a random order, top first). The top
+     * OFFER_SPECIAL of the returned order becomes the face-up Special offer; the
+     * rest are the Special supply stack. Mirrors randomBasicOrder.
+     *
+     * @return array<int, string> the 7 special tile ids, shuffled
+     */
+    public static function randomSpecialOrder(): array
+    {
+        $ids = array_map(
+            static fn (array $t): string => (string) $t['id'],
+            self::byBroadType(self::TYPE_SPECIAL)
+        );
+        shuffle($ids);
+        return $ids;
+    }
+
+    /**
+     * Build the full estate-tile supply placement (rulebook setup step 7): from
+     * each shuffled pile the top tiles are the face-up Upgrade Offer and the rest
+     * form the face-down supply stack. One entry per tile (30 total, basic pile
+     * first then special), each carrying its broad type, its order within the
+     * shuffled pile (supplyPosition, 0 = top), its identity + kind + single-use
+     * flag, its facing (face-up for an offer tile, face-down for a stack tile),
+     * its location (LOCATION_OFFER / LOCATION_STACK), its offer slot (locationArg,
+     * 0-3 for the basic offer, 0 for the special offer, 0 in a stack), and the
+     * sprite cell (bgPosX/bgPosY from frontEndTile).
+     *
+     * It is a pure function (no DB): given the two shuffled orders (top first, so
+     * the list index IS the supplyPosition), it returns the placement. The caller
+     * (Game::setupEstateTiles) folds this into the estate_tile_supply INSERT, so
+     * the whole initial supply state (offer + both stacks) is one atomic write.
+     *
+     * @param array<int, string> $basicOrder  shuffled basic tile ids, top first
+     * @param array<int, string> $specialOrder shuffled special tile ids, top first
+     * @return array<int, array{
+     *   broadType: string, supplyPosition: int, id: string, name: string,
+     *   kind: string, singleUse: bool, facing: int, location: string,
+     *   locationArg: int, bgPosX: float, bgPosY: float}>
+     */
+    public static function supplyPlacement(array $basicOrder, array $specialOrder): array
+    {
+        // Facing values are literal here (0 = face-up, 1 = face-down), matching
+        // PlayerBoard::FACING_UP / FACING_DOWN; kept as literals so this class
+        // stays free of a PlayerBoard dependency (its unit test loads it alone).
+        $placement = [];
+        $placement = array_merge(
+            $placement,
+            self::pilePlacement(self::TYPE_BASIC, $basicOrder, self::OFFER_BASIC, 0, 1)
+        );
+        $placement = array_merge(
+            $placement,
+            self::pilePlacement(self::TYPE_SPECIAL, $specialOrder, self::OFFER_SPECIAL, 0, 1)
+        );
+        return $placement;
+    }
+
+    /**
+     * Place one shuffled pile (basic or special): the top $offerCount tiles are
+     * the face-up offer (LOCATION_OFFER, facing face-up, locationArg = their 0-
+     * based slot within the offer), the rest are the face-down supply stack
+     * (LOCATION_STACK, facing face-down, locationArg 0).
+     *
+     * @param string $broadType one of TYPES (selects the pile + its sprite sheet)
+     * @param array<int, string> $order shuffled tile ids, top first
+     * @param int $offerCount how many top tiles are the face-up offer (OFFER_BASIC
+     *   or OFFER_SPECIAL)
+     * @param int $facingUp the facing value for an offer tile (0 = face-up)
+     * @param int $facingDown the facing value for a stack tile (1 = face-down)
+     * @return array<int, array{broadType: string, supplyPosition: int, id: string, name: string, kind: string, singleUse: bool, facing: int, location: string, locationArg: int, bgPosX: float, bgPosY: float}>
+     */
+    private static function pilePlacement(
+        string $broadType,
+        array $order,
+        int $offerCount,
+        int $facingUp,
+        int $facingDown
+    ): array {
+        $tilesById = self::tilesById();
+        $out = [];
+        $position = 0;
+        foreach ($order as $id) {
+            $id = (string) $id;
+            $tile = $tilesById[$id] ?? null;
+            if ($tile === null) {
+                throw new \RuntimeException(sprintf('Unknown estate-tile id in supply: %s', $id));
+            }
+            $isOffer = $position < $offerCount;
+            $fe = self::frontEndTile($id);
+            $out[] = [
+                'broadType'      => $broadType,
+                'supplyPosition' => $position,
+                'id'             => $id,
+                'name'           => (string) $tile['name'],
+                'kind'           => (string) $tile['kind'],
+                'singleUse'      => (bool) $tile['singleUse'],
+                'facing'         => $isOffer ? $facingUp : $facingDown,
+                'location'       => $isOffer ? self::LOCATION_OFFER : self::LOCATION_STACK,
+                'locationArg'    => $isOffer ? $position : 0,
+                'bgPosX'         => (float) $fe['bgPosX'],
+                'bgPosY'         => (float) $fe['bgPosY'],
+            ];
+            $position++;
+        }
+        return $out;
+    }
+
+    /**
+     * Build the SQL VALUES list for the `estate_tile_supply` table from a supply
+     * placement (supplyPlacement): one 11-field tuple per tile, in pile order
+     * (basic pile first, then special pile).
+     *
+     * Column order MUST match the INSERT in Game::setupEstateTiles():
+     *   supply_position, broad_type, tile_id_str, tile_name, kind, single_use,
+     *   facing, location, location_arg, bg_pos_x, bg_pos_y
+     *
+     * @param array<int, array{broadType: string, supplyPosition: int, id: string, name: string, kind: string, singleUse: bool, facing: int, location: string, locationArg: int, bgPosX: float, bgPosY: float}> $placement
+     * @return string e.g. "(0,'basic','estate-basic-bear','Bear','animal',0,0,'offer',0,0,0),(...)"
+     */
+    public static function buildSupplyInsertValues(array $placement): string
+    {
+        $values = [];
+        foreach ($placement as $p) {
+            $values[] = sprintf(
+                "(%d, '%s', '%s', '%s', '%s', %d, %d, '%s', %d, %s, %s)",
+                (int) $p['supplyPosition'],
+                (string) $p['broadType'],
+                addslashes((string) $p['id']),
+                addslashes((string) $p['name']),
+                (string) $p['kind'],
+                $p['singleUse'] ? 1 : 0,
+                (int) $p['facing'],
+                (string) $p['location'],
+                (int) $p['locationArg'],
+                self::num((float) $p['bgPosX']),
+                self::num((float) $p['bgPosY']),
+            );
+        }
+        return implode(',', $values);
+    }
+
+    /**
+     * Format a float without trailing zeros (33.3333 not 33.33330000000001).
+     */
+    private static function num(float $v): string
+    {
+        $s = rtrim(rtrim(sprintf('%.4F', $v), '0'), '.');
+        return $s === '' ? '0' : $s;
     }
 }

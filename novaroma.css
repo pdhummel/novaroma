@@ -1680,4 +1680,144 @@
 }
 
 
+/* ============ Estate Tiles Offer + supply (main board, bottom-right) =======
+ *
+ * A persistent board layer on the main board (#nr-board), like the Follower
+ * Offer and the action tiles, drawn once in setup() (Game.js
+ * setupEstateTilesOffer, rulebook setup step 7, feature H). The 30 Estate Tiles
+ * (23 basic + 7 special) come from the backend (gamedatas.estateTileOffer, from
+ * the estate_tile_supply table, seeded by Game::setupEstateTiles from
+ * EstateTiles):
+ *   - .nr-estate-tile         a face-up Upgrade-Offer tile (5 of them: 4 basic
+ *                             in the upper row, 1 special in the lower row); the
+ *                             broad type (data-broad-type) selects the sprite
+ *                             sheet + its background-size (basic =
+ *                             img/basic-estate-tiles.png at 400% 600%, a 4x6
+ *                             sheet; special = img/special-estate-tiles.png at
+ *                             400% 200%, a 4x2 sheet) and the inline background-
+ *                             position selects the tile's cell (bgPosX/bgPosY).
+ *   - .nr-estate-offer-tile   the same, on the board (adds the hover lift).
+ *   - .nr-estate-tile-name    the name label at the tile bottom (a touch smaller
+ *                             than the Follower card's, the tiles are smaller).
+ *   - .nr-estate-stack        a face-down supply stack (one per broad type: the
+ *                             19 basic + 6 special), a single back graphic (img/
+ *                             <broadType>-estate-tile-back.png, selected by data-
+ *                             broad-type) with a count badge; the basic stack is
+ *                             the upper row far right, the special stack the
+ *                             lower row right.
+ *   - .nr-estate-stack-count  the pile's count badge (top-right corner).
+ *
+ * POSITIONING: the backend does NOT send a slot position (the slots are a fixed
+ * part of the printed board); the front end places each tile/stack at a constant
+ * (Game.js ESTATE_OFFER_* / ESTATE_*_STACK_X) and CENTRES it on that point via
+ * transform: translate(-50%, -50%) (like the chariots / the unclaimed-
+ * achievement stacks). The size (ESTATE_OFFER_SIZE, ~4.4%) is set inline; the
+ * width/height below are only a fallback and must equal it.
+ */
+
+/* A face-up Estate Tile (the 5 Upgrade-Offer tiles). */
+.nr-estate-tile {
+    position: absolute;
+    /* Fallback size; renderEstateOffer sets width/height INLINE (ESTATE_OFFER_
+     * SIZE in Game.js); the tiles are square. Must equal ESTATE_OFFER_SIZE. */
+    width: 4.4%;
+    height: 4.4%;
+    /* Centre the tile on its slot (left/top is the slot centre, from Game.js). */
+    transform: translate(-50%, -50%);
+    background-repeat: no-repeat;
+    border-radius: 3px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+    cursor: default;
+    z-index: 5;
+}
+
+/* The broad type selects the sprite sheet + its background-size (the inline
+ * background-position selects the tile's cell within the sheet). */
+.nr-estate-tile[data-broad-type="basic"] {
+    background-image: url('img/basic-estate-tiles.png');
+    background-size: 400% 600%;   /* 4 columns x 100%, 6 rows x 100% */
+}
+.nr-estate-tile[data-broad-type="special"] {
+    background-image: url('img/special-estate-tiles.png');
+    background-size: 400% 200%;   /* 4 columns x 100%, 2 rows x 100% */
+}
+
+/* Hover: lift + brighten the offer tile (it is a real tile the player will take). */
+.nr-estate-offer-tile:hover {
+    filter: brightness(1.08);
+    box-shadow: 0 3px 8px rgba(0, 0, 0, 0.65);
+    z-index: 6;
+}
+
+/* The name label at the bottom of an offer tile (smaller than the Follower card's,
+ * since an estate tile is smaller on the board). */
+.nr-estate-tile-name {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 1px 2px;
+    font: 700 7px/1.1 system-ui, sans-serif;
+    color: #fff;
+    text-align: center;
+    text-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.65));
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+}
+
+/* A face-down supply stack (one per broad type): a single back graphic, the
+ * broad type (data-broad-type) selecting img/<broadType>-estate-tile-back.png.
+ * Centred on its slot like .nr-estate-tile; a display-only pile (the Upgrade
+ * action draws from it, a later step). */
+.nr-estate-stack {
+    position: absolute;
+    width: 4.4%;   /* fallback; set inline (ESTATE_OFFER_SIZE). Must equal it. */
+    height: 4.4%;
+    transform: translate(-50%, -50%);
+    background-size: 100% 100%;
+    background-position: center;
+    background-repeat: no-repeat;
+    border-radius: 3px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+    cursor: default;
+    z-index: 1;
+}
+.nr-estate-stack[data-broad-type="basic"] {
+    background-image: url('img/basic-estate-tile-back.png');
+}
+.nr-estate-stack[data-broad-type="special"] {
+    background-image: url('img/special-estate-tile-back.png');
+}
+
+/* Hover: a faint lift so the pile reads as a stack (later, clickable). */
+.nr-estate-stack:hover {
+    filter: brightness(1.06);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.7);
+}
+
+/* The supply-stack count badge (top-right corner, like the Follower deck badge):
+ * how many tiles remain in the face-down pile (19 basic / 6 special at setup). */
+.nr-estate-stack-count {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 3px;
+    border-radius: 8px;
+    background: rgba(26, 22, 34, 0.9);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85), 0 1px 2px rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font: 700 11px/1 system-ui, sans-serif;
+    pointer-events: none;
+}
+
+
 

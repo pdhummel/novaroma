@@ -19,8 +19,9 @@ use Bga\Games\NovaRoma\FollowerCards;
  * trims an overfull hand. The steps are (rulebook p.9):
  *   1. Draw Follower Cards into the hand equal to the action's power. They may
  *      come from the face-up Follower Offer or the face-down draw deck in any
- *      mix; the offer is NOT refilled until the end of the turn (the per-turn
- *      refresh lives in NextPlayer, p.9 / design doc §7).
+ *      mix; after the draw the Follower Offer is refilled (the per-turn refresh,
+ *      p.9 / design doc §7: slide the remaining cards left, then draw from the
+ *      deck to fill the empty slots).
  *   2. Optionally play exactly 1 Follower from the hand by paying its cost, which
  *      depends on the power: power 1 → 2 Coins, power 2 → 1 Coin, power 3 → free.
  *      From the 4th Follower onward an extra +1 Influence is also paid (even when
@@ -36,7 +37,9 @@ use Bga\Games\NovaRoma\FollowerCards;
  *     PLUS a count of cards to draw from the face-down deck; the two must sum to
  *     the power. Single-use (the per-turn `recruit_drawn` flag, like Trade's
  *     `trade_coins_gained`). If the deck cannot supply the count, the discard pile
- *     is reshuffled into a new deck first (p.9).
+ *     is reshuffled into a new deck first (p.9). After the draw the Follower Offer
+ *     is refilled (slide the rest left, then draw from the deck — the per-turn
+ *     refresh, p.9 / §7).
  *   - actDiscardFollowerRow (the 8th-follower room-maker): discard one of the
  *     player's played Followers from the Follower Row to the shared discard pile
  *     (and repack the row). This is the "first perform a Follower card discard
@@ -124,11 +127,13 @@ class RecruitAction extends ActionStateBase
      * Draw Follower Cards into the hand equal to the action's power (rulebook
      * p.9 step 1). The player picks the specific Offer cards to take ($offerCards)
      * and a count of cards to draw from the face-down draw deck ($deckCount); the
-     * two must sum to the power. The offer is NOT refilled (the per-turn refresh is
-     * at turn end, p.9). Single-use (the per-turn `recruit_drawn` flag). If the
-     * deck cannot supply $deckCount, the discard pile is reshuffled into a new deck
-     * first (p.9: "If you ever run out of Follower cards, shuffle all the discarded
-     * Followers to form a new draw deck").
+     * two must sum to the power. After the draw the Follower Offer is refilled
+     * (the per-turn refresh, p.9 / design doc §7: slide the remaining cards left,
+     * then draw from the deck to fill the empty slots — reshuffling the discard
+     * first if the deck runs out). Single-use (the per-turn `recruit_drawn`
+     * flag). If the deck cannot supply $deckCount, the discard pile is reshuffled
+     * into a new deck first (p.9: "If you ever run out of Follower cards, shuffle
+     * all the discarded Followers to form a new draw deck").
      *
      * @param array<int, string> $offerCards the specific Offer card ids (follower_id_str)
      *   to take — each must be a card currently in the Follower Offer. The front end
@@ -203,6 +208,14 @@ class RecruitAction extends ActionStateBase
         for ($i = 0; $i < $deckCount; $i++) {
             $this->game->drawFollowerFromDeckToHand($activePlayerId);
         }
+
+        // Refill the Follower Offer (rulebook p.9 / design doc §7 per-turn
+        // refresh): slide the remaining offer cards left to close the gaps the
+        // drawn cards left, then draw from the top of the deck to fill the empty
+        // slots. It runs after the hand draw, so the offer is topped up from the
+        // cards that follow the hand draw on the deck. A deck that runs out is
+        // reshuffled from the discard first (inside refillFollowerOffer, p.9).
+        $this->game->refillFollowerOffer();
 
         // Mark the draw done (single use) and record the (non-forfeit) sub-action.
         $turn['recruit_drawn'] = 1;

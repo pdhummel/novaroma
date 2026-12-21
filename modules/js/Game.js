@@ -151,6 +151,37 @@
  * @property {number} bgPosY        sprite background-position Y, %
  */
 /**
+ * One Estate Tile of the shared Upgrade Offer on the main board (feature H,
+ * bottom-right) as produced by the backend (Game::getEstateTileOfferState, from
+ * the estate_tile_supply table, seeded by setupEstateTiles from EstateTiles,
+ * rulebook setup step 7). All 30 tiles are sent: the 5 face-up offer tiles
+ * (location = "offer", 4 basic + 1 special) and the 25 face-down supply tiles
+ * (location = "stack", 19 basic + 6 special). The front end renders the offer
+ * tiles face up (their sprite cell) in the fixed offer slots and the supply
+ * tiles as 2 face-down stacks (one per broad type) with a count badge. This is a
+ * SEPARATE concern from a player's 3x3 Production Area grid (EstateGridCell, the
+ * per-player `estate_tile` table).
+ *
+ * @typedef {Object} EstateTileOfferTile
+ * @property {string}  id           DOM id, e.g. "estate-basic-horse-0"
+ * @property {string}  name         the tile name (e.g. "Horse")
+ * @property {string}  broadType    "basic" | "special" (which pile / sprite sheet)
+ * @property {string}  kind         production / conversion / animal / income /
+ *                                  build / recruit / hippodrome / sail
+ * @property {boolean} singleUse    true for the 6 single-use specials (flipped
+ *                                  face down after use)
+ * @property {number}  facing       0 = face-up (an offer tile), 1 = face-down
+ *                                  (a supply stack tile)
+ * @property {string}  location     "offer" (a face-up offer tile) | "stack"
+ *                                  (a face-down supply tile)
+ * @property {number}  locationArg  offer slot 0-3 (basic) or 0 (special) when
+ *                                  location = "offer"; 0 when in a stack
+ * @property {number}  supplyPosition order within the shuffled pile (0 = top,
+ *                                  drawn first)
+ * @property {number}  bgPosX       sprite background-position X, %
+ * @property {number}  bgPosY       sprite background-position Y, %
+ */
+/**
  * One chariot token of the Hippodrome (the chariot-race area, above the Follower
  * area) as produced by the backend (Game::getHippodromeState, from the
  * hippodrome_chariot table, seeded by setupHippodrome from Hippodrome). The 5
@@ -2562,6 +2593,15 @@ export class Game {
         // refill is a later step.
         this.setupFollowerOffer();
 
+        // Set up the Estate Tiles Offer + supply (rulebook setup step 7, feature
+        // H, bottom-right): the 5 face-up offer tiles (4 basic in the upper row,
+        // 1 special in the lower row) and the 2 face-down supply stacks (19 basic
+        // + 6 special) with a count badge each. A persistent board layer, like the
+        // Follower Offer and the action tiles. The Upgrade action (a later step)
+        // takes from the offer and refills from the matching stack; the offer /
+        // stacks are then re-rendered by a notification (a later step).
+        this.setupEstateTilesOffer();
+
         // Set up the Hippodrome (the chariot-race area, above the Follower area):
         // the Favored and Upcoming chariots face up, and the available chariots
         // as a face-down stack. A persistent board layer, like the action tiles
@@ -3352,6 +3392,50 @@ export class Game {
      */
     static FOLLOWER_DECK_SCALE = 0.85;
 
+    // ---- Estate Tiles Offer + supply geometry (main board, bottom-right) -----
+    //
+    // The Estate Tiles Offer (rulebook setup step 7, feature H) is 5 face-up
+    // Upgrade-Offer tiles in fixed slots printed at the bottom-right of the main
+    // board, plus the 2 face-down supply stacks (19 basic + 6 special) shown as a
+    // single back graphic each with a count badge. Only WHICH tile sits in each
+    // offer slot is random (decided by the backend EstateTiles::supplyPlacement
+    // and sent in gamedatas.estateTileOffer as location = "offer"); the SLOTS are
+    // a fixed part of the printed board, so their positions are constants here
+    // (like the FOLLOWER_OFFER_* slots / the player-board resource slots).
+    //
+    // LAYOUT (measured from img/NR_Main_board_assembly_TTS.jpg): a 5-slot UPPER
+    // row (the 4 basic offer tiles, left to right, then the basic supply stack at
+    // the far right — the 4 left-pointing arrows on the board show the basic
+    // offer sliding left to refill from that stack) and a 2-slot LOWER row (the
+    // 1 special offer tile on the left, then the special supply stack on the
+    // right). A slot is ~4.4% square.
+    //
+    // POSITIONING: the constants below are the CENTRE of each slot (% of the
+    // square #nr-board, 2048x2048); the CSS centres each tile/stack on its point
+    // via transform: translate(-50%, -50%) (like the chariots / the unclaimed-
+    // achievement stacks, whose board position is a printed point, not a grid
+    // corner).
+    /** Size of an estate-tile slot, % of the board (the tiles are square). */
+    static ESTATE_OFFER_SIZE = 4.4;
+    /** Centre Y of the upper offer row, % of the board (4 basic offer + the basic stack). */
+    static ESTATE_UPPER_ROW_Y = 83.0;
+    /** Centre Y of the lower offer row, % of the board (the special offer + the special stack). */
+    static ESTATE_LOWER_ROW_Y = 89.1;
+    /**
+     * Centre X of each of the 4 basic offer slots, % of the board (slot 0 =
+     * leftmost). The 4 slots share the same centre Y (ESTATE_UPPER_ROW_Y) and
+     * size (ESTATE_OFFER_SIZE); only the centre X differs.
+     *
+     * @type {number[]}
+     */
+    static ESTATE_BASIC_OFFER_X = [63.9, 69.5, 75.1, 80.6];
+    /** Centre X of the basic supply stack (upper row, far right), % of the board. */
+    static ESTATE_BASIC_STACK_X = 86.2;
+    /** Centre X of the special offer tile (lower row, left), % of the board. */
+    static ESTATE_SPECIAL_OFFER_X = 72.4;
+    /** Centre X of the special supply stack (lower row, right), % of the board. */
+    static ESTATE_SPECIAL_STACK_X = 77.9;
+
     /**
      * Build the Follower area for one player: the private "hand" card back at
      * the far left, with the public Follower row (the played cards) to its
@@ -3643,6 +3727,226 @@ export class Game {
         const name = document.createElement('span');
         name.className = 'nr-follower-card-name';
         name.textContent = card.name;
+        el.appendChild(name);
+
+        return el;
+    }
+
+    // ---- Estate Tiles Offer + supply (main board, bottom-right) -------------
+    //
+    // Rendered on the main board (#nr-board), a persistent board layer like the
+    // Follower Offer and the action tiles: drawn once in setup() and (in a later
+    // step) kept in sync live.
+    //
+    //   - renderEstateOffer: the 5 face-up offer tiles (gamedatas.estateTileOffer,
+    //     location = "offer") placed in the fixed slots at the bottom-right of the
+    //     board — 4 basic in the upper row (ESTATE_BASIC_OFFER_X *
+    //     ESTATE_UPPER_ROW_Y) and 1 special in the lower row (ESTATE_SPECIAL_OFFER_
+    //     X * ESTATE_LOWER_ROW_Y). Each tile's FACE comes from the backend (which
+    //     tile, via its sprite cell); the slot POSITION is a fixed part of the
+    //     printed board (a constant here).
+    //   - renderEstateStacks: the 2 face-down supply stacks (19 basic + 6 special),
+    //     one per broad type (a single back graphic each, img/basic-estate-tile-
+    //     back.png / img/special-estate-tile-back.png, selected by data-broad-type),
+    //     with a count badge. The basic stack is the upper row far right (ESTATE_
+    //     BASIC_STACK_X * ESTATE_UPPER_ROW_Y); the special stack is the lower row
+    //     right (ESTATE_SPECIAL_STACK_X * ESTATE_LOWER_ROW_Y).
+    //
+    // The Upgrade action (a later step) takes an offer tile, slides the basic
+    // offer left, and refills from the matching stack; the offer + stacks are then
+    // re-rendered by a notification (a later step), like the Follower Offer after
+    // a Recruit. For now these board tiles/stacks are display-only.
+
+    /**
+     * The 5 face-up offer tiles (gamedatas.estateTileOffer, location = "offer"),
+     * split into the 4 basic (upper row) and the 1 special (lower row), each
+     * sorted by its offer slot (locationArg). Mirrors followerOfferCards.
+     *
+     * @returns {{basic: EstateTileOfferTile[], special: EstateTileOfferTile[]}}
+     */
+    estateOfferTiles() {
+        const offer = (this.gamedatas && this.gamedatas.estateTileOffer) || [];
+        const byLocation = (broadType) => offer
+            .filter((t) => t.location === 'offer' && t.broadType === broadType)
+            .sort((a, b) => Number(a.locationArg) - Number(b.locationArg));
+        return {
+            basic: byLocation('basic'),
+            special: byLocation('special'),
+        };
+    }
+
+    /**
+     * The number of face-down supply tiles of a given broad type — the count
+     * badge on that stack (the basic stack, 19 at game start, or the special
+     * stack, 6 at game start). Mirrors followerDeckCount.
+     *
+     * @param {string} broadType "basic" | "special"
+     * @returns {number}
+     */
+    estateStackCount(broadType) {
+        const offer = (this.gamedatas && this.gamedatas.estateTileOffer) || [];
+        return offer.filter((t) => t.location === 'stack' && t.broadType === broadType).length;
+    }
+
+    /**
+     * Set up the Estate Tiles Offer + supply on the main board (rulebook setup
+     * step 7): the 5 face-up offer tiles and the 2 face-down supply stacks (with
+     * a count badge each). Idempotent (each render clears its own elements
+     * first), so a setup re-run does not duplicate them. Mirrors
+     * setupFollowerOffer.
+     */
+    setupEstateTilesOffer() {
+        this.renderEstateOffer();
+        this.renderEstateStacks();
+    }
+
+    /**
+     * Render the 5 face-up Estate Tiles Offer in the fixed slots at the bottom-
+     * right of the main board (#nr-board): 4 basic tiles in the upper row
+     * (ESTATE_BASIC_OFFER_X * ESTATE_UPPER_ROW_Y) and 1 special tile in the lower
+     * row (ESTATE_SPECIAL_OFFER_X * ESTATE_LOWER_ROW_Y). Each tile's face (the
+     * img/basic-estate-tiles.png or img/special-estate-tiles.png sprite cell)
+     * comes from the backend (gamedatas.estateTileOffer, location = "offer"); the
+     * slot position is a fixed part of the printed board (a constant here). The
+     * CSS centres each tile on its slot centre (transform: translate(-50%, -50%)).
+     * Idempotent: any previously rendered offer tiles are removed first, so a
+     * setup re-run (or a later "estateOfferChanged" notification) does not leave a
+     * stale tile behind.
+     *
+     * These board offer tiles are display-only: the Upgrade action (a later step)
+     * takes from the offer, not by clicking them.
+     */
+    renderEstateOffer() {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return;
+        }
+        // Idempotent: clear any previously rendered offer tiles first.
+        board.querySelectorAll('.nr-estate-offer-tile').forEach((el) => el.remove());
+
+        const { basic, special } = this.estateOfferTiles();
+
+        // The 4 basic offer tiles (upper row), by offer slot (locationArg 0-3).
+        const basicBySlot = new Map();
+        basic.forEach((tile) => basicBySlot.set(Number(tile.locationArg), tile));
+        Game.ESTATE_BASIC_OFFER_X.forEach((left, slot) => {
+            const tile = basicBySlot.get(slot);
+            if (!tile) {
+                // An empty slot (should not happen at game start, where the offer
+                // is always full); skipped defensively.
+                return;
+            }
+            const el = this.createEstateTile(tile, 'nr-estate-offer-tile');
+            el.dataset.slot = String(slot);
+            // Centre the tile on its slot (the CSS centres it via translate).
+            el.style.left = `${left}%`;
+            el.style.top = `${Game.ESTATE_UPPER_ROW_Y}%`;
+            el.style.width = `${Game.ESTATE_OFFER_SIZE}%`;
+            el.style.height = `${Game.ESTATE_OFFER_SIZE}%`;
+            board.appendChild(el);
+        });
+
+        // The 1 special offer tile (lower row).
+        if (special.length > 0) {
+            const tile = special[0];
+            const el = this.createEstateTile(tile, 'nr-estate-offer-tile');
+            el.dataset.slot = 'special';
+            el.style.left = `${Game.ESTATE_SPECIAL_OFFER_X}%`;
+            el.style.top = `${Game.ESTATE_LOWER_ROW_Y}%`;
+            el.style.width = `${Game.ESTATE_OFFER_SIZE}%`;
+            el.style.height = `${Game.ESTATE_OFFER_SIZE}%`;
+            board.appendChild(el);
+        }
+    }
+
+    /**
+     * Render the 2 face-down Estate Tiles supply stacks (the 19 basic + 6
+     * special) on the main board (#nr-board): one per broad type, a single back
+     * graphic each (img/basic-estate-tile-back.png / img/special-estate-tile-
+     * back.png, selected by data-broad-type in the CSS), at its fixed slot, with a
+     * count badge. The basic stack is the upper row far right (ESTATE_BASIC_STACK_
+     * X * ESTATE_UPPER_ROW_Y); the special stack is the lower row right (ESTATE_
+     * SPECIAL_STACK_X * ESTATE_LOWER_ROW_Y). A display-only face-down pile (like
+     * the Follower deck / the chariot stack); the Upgrade action (a later step)
+     * draws from it. Idempotent: any previously rendered stacks are removed first
+     * (the token AND its count badge — the badge is a child of the token, so
+     * removing the token removes it too).
+     */
+    renderEstateStacks() {
+        const board = document.getElementById('nr-board');
+        if (!board) {
+            return;
+        }
+        // Idempotent: clear any previously rendered stacks first.
+        board.querySelectorAll('.nr-estate-stack').forEach((el) => el.remove());
+
+        // The 2 fixed stacks: the basic stack (upper row, far right) and the
+        // special stack (lower row, right). Each is a face-down pile at its slot
+        // centre; the count (estateStackCount) is the number badge.
+        const stacks = [
+            { broadType: 'basic', left: Game.ESTATE_BASIC_STACK_X, top: Game.ESTATE_UPPER_ROW_Y, label: 'Basic' },
+            { broadType: 'special', left: Game.ESTATE_SPECIAL_STACK_X, top: Game.ESTATE_LOWER_ROW_Y, label: 'Special' },
+        ];
+
+        for (const stack of stacks) {
+            const count = this.estateStackCount(stack.broadType);
+            const el = document.createElement('div');
+            el.className = 'nr-estate-stack';
+            // data-broad-type selects the back PNG (img/<broadType>-estate-tile-
+            // back.png) in the CSS (like the unclaimed-achievement [data-board]
+            // map); the size is set inline (ESTATE_OFFER_SIZE).
+            el.dataset.broadType = stack.broadType;
+            el.dataset.count = String(count);
+            // Centre the stack on its slot (the CSS centres it via translate).
+            el.style.left = `${stack.left}%`;
+            el.style.top = `${stack.top}%`;
+            el.style.width = `${Game.ESTATE_OFFER_SIZE}%`;
+            el.style.height = `${Game.ESTATE_OFFER_SIZE}%`;
+            el.title = `${count} ${stack.label} estate ${count === 1 ? 'tile' : 'tiles'} (supply stack)`;
+
+            // The count badge (top-right corner, like the Follower deck badge).
+            const badge = document.createElement('span');
+            badge.className = 'nr-estate-stack-count';
+            badge.textContent = String(count);
+            el.appendChild(badge);
+
+            board.appendChild(el);
+        }
+    }
+
+    /**
+     * Build a single Estate Tile face (a cell of the img/basic-estate-tiles.png
+     * or img/special-estate-tiles.png sprite). The sprite cell (background-
+     * position) and the sheet (basic / special, which selects the background-size
+     * in the CSS) come from the backend (gamedatas.estateTileOffer: broadType +
+     * bgPosX/bgPosY). The name is a hover title and a small label at the tile
+     * bottom so it reads even when the tile is small. Mirrors createFollowerCard.
+     *
+     * @param {EstateTileOfferTile} tile
+     * @param {string} [className] the tile element's class (default
+     *   "nr-estate-tile"); the offer passes "nr-estate-offer-tile".
+     * @returns {HTMLElement} the estate tile face element
+     */
+    createEstateTile(tile, className = 'nr-estate-tile') {
+        const el = document.createElement('div');
+        el.className = className;
+        el.dataset.tileId = tile.id;
+        // data-broad-type selects the sprite sheet + its background-size in the
+        // CSS (basic = img/basic-estate-tiles.png at 400% 600%; special =
+        // img/special-estate-tiles.png at 400% 200%), like the unclaimed-
+        // achievement [data-board] map.
+        el.dataset.broadType = tile.broadType;
+        el.dataset.kind = tile.kind;
+        el.dataset.singleUse = tile.singleUse ? '1' : '0';
+        el.title = tile.name;
+
+        // Select this tile's cell in its sheet (the backend's cell).
+        el.style.backgroundPosition = `${tile.bgPosX}% ${tile.bgPosY}%`;
+
+        // The name label (readable even when the tile is small on the board).
+        const name = document.createElement('span');
+        name.className = 'nr-estate-tile-name';
+        name.textContent = tile.name;
         el.appendChild(name);
 
         return el;

@@ -20,6 +20,7 @@ namespace Bga\Games\NovaRoma;
 
 use Bga\Games\NovaRoma\ForumArea;
 use Bga\Games\NovaRoma\FollowerCards;
+use Bga\Games\NovaRoma\EstateTiles;
 use Bga\Games\NovaRoma\Hippodrome;
 use Bga\Games\NovaRoma\PlayerBoard;
 use Bga\Games\NovaRoma\States\EmperorPhase;
@@ -211,6 +212,56 @@ class Game extends \Bga\GameFramework\Table
             sprintf(
                 "INSERT INTO emperor_stack (stack_position, emperor_id_str, bg_pos_x, bg_pos_y) VALUES %s",
                 ForumArea::buildEmperorStackInsertValues($placement)
+            )
+        );
+    }
+
+    /**
+     * Setup the Estate Tiles Offer + supply (rulebook setup step 7).
+     *
+     * The 23 Basic and 7 Special Estate Tiles are shuffled SEPARATELY (EstateTiles
+     * ::randomBasicOrder / randomSpecialOrder), and from each shuffled pile the top
+     * tiles are shown face up in the Upgrade Offer (OFFER_BASIC = 4 Basic,
+     * OFFER_SPECIAL = 1 Special) while the rest form the two face-down supply
+     * stacks (19 Basic, 6 Special). The whole set of 30 (offer + both stacks) is
+     * persisted to estate_tile_supply in one INSERT, so the Upgrade action's later
+     * refill (take an offer tile, slide the Basic offer left and draw a new one
+     * from the Basic stack, and likewise for the Special) can be tracked from this
+     * one table.
+     *
+     * This is a SEPARATE table from the per-player `estate_tile` Production Area
+     * grid (getEstateGridState); this is the shared supply/offer on the main
+     * board, owned by no player.
+     *
+     * It mirrors setupFollowerDeck (the whole shuffled deck is persisted, with the
+     * top cards as the offer) and setupEmperorStack (a count guard fails loudly
+     * rather than persist a broken set). The tile catalog, the shuffle and the SQL
+     * VALUES list all come from EstateTiles (single source of truth).
+     *
+     * @return void
+     */
+    private function setupEstateTiles(): void
+    {
+        $basicOrder = EstateTiles::randomBasicOrder();
+        $specialOrder = EstateTiles::randomSpecialOrder();
+        $placement = EstateTiles::supplyPlacement($basicOrder, $specialOrder);
+
+        // Defensive guard: a bug here would corrupt the offer for the whole game,
+        // so fail loudly rather than persist a broken set.
+        if (count($placement) !== EstateTiles::TOTAL) {
+            throw new \RuntimeException(
+                sprintf(
+                    'EstateTiles produced %d placements, expected %d',
+                    count($placement),
+                    EstateTiles::TOTAL
+                )
+            );
+        }
+
+        static::DbQuery(
+            sprintf(
+                "INSERT INTO `estate_tile_supply` (`supply_position`, `broad_type`, `tile_id_str`, `tile_name`, `kind`, `single_use`, `facing`, `location`, `location_arg`, `bg_pos_x`, `bg_pos_y`) VALUES %s",
+                EstateTiles::buildSupplyInsertValues($placement)
             )
         );
     }
@@ -2343,6 +2394,70 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
+     * Get the Estate Tiles Offer + supply state for the front end: all 30 estate
+     * tiles (the 5 face-up offer tiles and the 25 face-down supply tiles, split
+     * into the 19 Basic and 6 Special stacks) projected from the persisted
+     * estate_tile_supply table (seeded by setupEstateTiles, rulebook setup step
+     * 7). Each entry carries the tile identity (id / name / broadType / kind /
+     * singleUse), its facing (0 face-up / 1 face-down), its location (offer /
+     * stack) and location_arg (the offer slot 0-3 for a basic offer tile, 0 for
+     * the special offer tile, 0 in a stack), its order within the shuffled pile
+     * (supplyPosition, 0 = top) and the sprite cell (bgPosX/bgPosY, from
+     * img/basic-estate-tiles.png or img/special-estate-tiles.png).
+     *
+     * This is a SEPARATE concern from the per-player `estate_tile` Production Area
+     * grid (getEstateGridState); this is the shared Upgrade Offer on the main
+     * board. The front end (Game.js setupEstateTilesOffer) renders the 5 offer
+     * tiles face up (from the sprite) in the fixed offer slots and the 25 supply
+     * tiles as 2 face-down stacks (19 basic + 6 special) with a count badge each.
+     *
+     * Ordered by location then broad type then supply position so the front end
+     * can group the offer and the two stacks stably. The sprite cell comes from
+     * the persisted supply (estate_tile_supply, seeded by setupEstateTiles from
+     * EstateTiles), so the DOM always matches the backend representation
+     * (mirroring getFollowerDeckState / getForumAreaState).
+     *
+     * @return array<int, array{
+     *     id: string, name: string, broadType: string, kind: string, singleUse: bool,
+     *     facing: int, location: string, locationArg: int,
+     *     supplyPosition: int, bgPosX: float, bgPosY: float}>
+     */
+    public function getEstateTileOfferState(): array
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT tile_id_str, tile_name, broad_type, kind, single_use, facing, location, " .
+            "location_arg, supply_position, bg_pos_x, bg_pos_y " .
+            "FROM estate_tile_supply ORDER BY location, broad_type, supply_position"
+        );
+
+        // Coerce numerics to real types (the DB returns strings) so the JSON sent
+        // to the front end carries real numbers/booleans, matching EstateTiles.
+        $state = [];
+        if (is_array($rows)) {
+            foreach ($rows as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $state[] = [
+                    'id'             => (string) $row['tile_id_str'],
+                    'name'           => (string) ($row['tile_name'] ?? ''),
+                    'broadType'      => (string) $row['broad_type'],
+                    'kind'           => (string) $row['kind'],
+                    'singleUse'      => (int) $row['single_use'] === 1,
+                    'facing'         => (int) $row['facing'],
+                    'location'       => (string) $row['location'],
+                    'locationArg'    => (int) $row['location_arg'],
+                    'supplyPosition' => (int) $row['supply_position'],
+                    'bgPosX'         => (float) $row['bg_pos_x'],
+                    'bgPosY'         => (float) $row['bg_pos_y'],
+                ];
+            }
+        }
+
+        return $state;
+    }
+
+    /**
      * Get the Follower deck state for the front end: all 40 cards with their
      * current location (deck / offer / hand / row / discard), owner and facing,
      * projected from the persisted follower_deck table.
@@ -2654,6 +2769,57 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
+     * Move one Follower Card (from the draw deck) into the Follower Offer at the
+     * given slot (location = 'offer', owner 0, location_arg = the slot, face up),
+     * so the offer stays a contiguous strip. This is the offer-side mirror of
+     * moveFollowerToHand: it is the only way a card reaches an offer slot (the
+     * Recruit draw removes cards from the offer, and refillFollowerOffer draws
+     * fresh ones back into the empty slots).
+     *
+     * @param int    $slot the offer slot (0 .. OFFER_SIZE-1)
+     * @param string $followerIdStr the card's DOM id (follower_id_str)
+     * @return void
+     */
+    private function moveFollowerToOffer(int $slot, string $followerIdStr): void
+    {
+        static::DbQuery(
+            "UPDATE follower_deck SET location = 'offer', owner_player_id = 0, " .
+            "location_arg = " . (int) $slot . ", facing = 0 " .
+            "WHERE follower_id_str = '" . addslashes($followerIdStr) . "'"
+        );
+    }
+
+    /**
+     * Draw the top card of the draw deck (location = 'deck', owner 0, the lowest
+     * deck_position) into the Follower Offer at the given slot, and return its DOM
+     * id (the offer-side mirror of drawFollowerFromDeckToHand: into the offer
+     * rather than a hand). The card keeps its deck_position (it still orders the
+     * deck behind it); only its location/owner/index change (moveFollowerToOffer).
+     * Used by refillFollowerOffer to top up the offer after a Recruit draw.
+     *
+     * @param int $slot the offer slot (0 .. OFFER_SIZE-1)
+     * @return string the drawn card's DOM id
+     * @throws \RuntimeException if the draw deck is empty (the caller reshuffles
+     *   the discard pile first — see refillFollowerOffer / reshuffleFollowerDeck)
+     */
+    private function drawFollowerFromDeckToOffer(int $slot): string
+    {
+        $row = $this->firstRow(
+            $this->getCollectionFromDb(
+                "SELECT follower_id_str FROM follower_deck " .
+                "WHERE location = 'deck' AND owner_player_id = 0 " .
+                "ORDER BY deck_position ASC LIMIT 1"
+            )
+        );
+        if ($row === null) {
+            throw new \RuntimeException('The Follower draw deck is empty (reshuffle the discard pile first)');
+        }
+        $id = (string) $row['follower_id_str'];
+        $this->moveFollowerToOffer($slot, $id);
+        return $id;
+    }
+
+    /**
      * Play one Follower Card from a player's hand face up into their Follower Row
      * (location = 'row', owner = the player), assigning it the next free row index
      * (the current row count, so the row stays contiguous 0..ROW_MAX-1). The card
@@ -2747,8 +2913,8 @@ class Game extends \Bga\GameFramework\Table
      * The DOM ids (follower_id_str) of the cards currently face up in the Follower
      * Offer (location = 'offer', owner 0), in slot order (location_arg). The offer
      * is public; the Recruit action's draw (actDrawFollowers) validates the player
-     * picked cards that are actually in the offer (and does not refill it — the
-     * refill is at turn end, p.9).
+     * picked cards that are actually in the offer and then refills it
+     * (refillFollowerOffer: slide the rest left and draw from the deck, p.9).
      *
      * @return string[]
      */
@@ -2833,6 +2999,50 @@ class Game extends \Bga\GameFramework\Table
         }
     }
 
+    /**
+     * Refill the Follower Offer after a Recruit draw (rulebook p.9: replace the
+     * Follower Cards taken from the Follower Offer). The per-turn refresh of
+     * design doc §7, in two steps:
+     *   1. Slide the remaining offer cards LEFT to close the gaps the draw left
+     *      (repack their location_arg to 0..k-1, preserving slot order);
+     *   2. Fill every still-empty slot (k .. OFFER_SIZE-1) with the next card from
+     *      the TOP of the draw deck (in slot order, left to right).
+     *
+     * This is the per-TURN refresh: it slides and refills but does NOT discard the
+     * leftmost card (that is the per-round Cleanup Phase step-6 refresh, distinct —
+     * see CleanupPhase). It reshuffles the shared discard pile into a new deck
+     * first if the deck runs out mid-refill (p.9: "If you ever run out of Follower
+     * cards, shuffle all the discarded Followers to form a new draw deck"). A slot
+     * is left empty only if the deck AND the discard are both empty — the sole way
+     * the offer can end short; in practice 40 cards are never all in hands/rows.
+     * A full offer (OFFER_SIZE cards) is a no-op (the slide is a no-op and the fill
+     * loop does not run).
+     *
+     * @return void
+     */
+    public function refillFollowerOffer(): void
+    {
+        // 1. Slide the remaining offer cards left to close the gaps the draw left
+        //    (repack location_arg to 0..k-1, preserving slot order). The offer is
+        //    owner-less (owner 0), so repackIndexes(0, 'offer') is the slide.
+        $this->repackIndexes(0, 'offer');
+
+        // 2. Fill every still-empty slot (k .. OFFER_SIZE-1) from the top of the
+        //    draw deck, reshuffling the discard into a new deck first if the deck
+        //    runs out (p.9). A slot is left empty only when the deck AND the
+        //    discard are both empty (defensive; the offer is otherwise always full).
+        $filled = count($this->followerOfferCardIds());
+        for ($slot = $filled; $slot < FollowerCards::OFFER_SIZE; $slot++) {
+            if ($this->countDeckCards() === 0) {
+                $this->reshuffleFollowerDeck();
+            }
+            if ($this->countDeckCards() === 0) {
+                break;
+            }
+            $this->drawFollowerFromDeckToOffer($slot);
+        }
+    }
+
     /*
      * Gather all information about current game situation (visible by the current player).
      *
@@ -2889,6 +3099,14 @@ class Game extends \Bga\GameFramework\Table
         // keyed by player id (every player gets a full 9-cell grid, even when
         // empty). The row/column resource labels come from PlayerBoard.
         $result["estateGrids"] = $this->getEstateGridState();
+
+        // The Estate Tiles Offer + supply on the main board (feature H, bottom-
+        // right): the 5 face-up offer tiles (4 Basic + 1 Special) and the 25
+        // face-down supply tiles (19 Basic + 6 Special, forming the two Upgrade-
+        // Offer stacks). A separate table (estate_tile_supply) from the per-player
+        // Production Area grid above (estate_tile). Seeded by setupEstateTiles
+        // (rulebook setup step 7); refilled by the later Upgrade action.
+        $result["estateTileOffer"] = $this->getEstateTileOfferState();
 
         // The full Follower deck state: all 40 cards with their current
         // location (deck / offer / hand / row / discard), owner and facing
@@ -3009,6 +3227,12 @@ class Game extends \Bga\GameFramework\Table
 
         // Setup the Emperor tile stack (full shuffled order, top shown at the stack position)
         $this->setupEmperorStack();
+
+        // Setup the Estate Tiles Offer + supply (rulebook setup step 7): the 23
+        // Basic and 7 Special tiles are shuffled separately and the top tiles of
+        // each are shown face up in the Upgrade Offer (4 Basic + 1 Special) while
+        // the rest form the two face-down supply stacks (19 Basic, 6 Special).
+        $this->setupEstateTiles();
 
         // Setup the Follower draw deck (all 40 cards shuffled, top first) and
         // deal each player their 2-card starting hand (rulebook setup step 18).

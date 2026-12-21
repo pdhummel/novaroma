@@ -194,9 +194,15 @@ namespace Bga\GameFramework {
                 return array_values(array_map(static fn (array $r) => ['follower_id_str' => $r['follower_id_str']], $rows));
             }
 
-            // Hand / row ids or rows (followerHandCardIds / followerRowCardIds and
-            // the repack read): location in {hand,row} + owner, by location_arg.
-            // Dispatch on which projection the SELECT carries.
+            // Hand / row / offer ids or rows (followerHandCardIds /
+            // followerRowCardIds / followerOfferCardIds and the repack read):
+            // location in {hand,row,offer} + owner, by location_arg. Dispatch on
+            // which projection the SELECT carries.
+            //
+            // The offer repack (refillFollowerOffer's slide, repackIndexes(0,
+            // 'offer')) is the 2-column read for location='offer', owner 0; the
+            // 1-column followerOfferCardIds read (also location='offer', owner 0)
+            // is matched by the more specific handler above and never reaches here.
             //
             // The real framework's getCollectionFromDb returns the rows KEYED BY
             // THE FIRST SELECT COLUMN (follower_id_str), NOT a sequential 0..n-1
@@ -206,8 +212,9 @@ namespace Bga\GameFramework {
             // because the key is then the card id, producing
             // "SET location_arg = follower-<slug>"). The 1-column id reads use
             // array_values because their consumers (followerHandCardIds /
-            // followerRowCardIds) array_map over the values regardless of the key.
-            if (preg_match("/SELECT\s+follower_id_str(?:,\s*location_arg)?\s+FROM\s+follower_deck\s+WHERE\s+location\s*=\s*'(hand|row)'\s+AND\s+owner_player_id\s*=\s*(\d+)(?:\s+ORDER BY\s+location_arg)?/i", $sql, $m)) {
+            // followerRowCardIds / followerOfferCardIds) array_map over the values
+            // regardless of the key.
+            if (preg_match("/SELECT\s+follower_id_str(?:,\s*location_arg)?\s+FROM\s+follower_deck\s+WHERE\s+location\s*=\s*'(hand|row|offer)'\s+AND\s+owner_player_id\s*=\s*(\d+)(?:\s+ORDER BY\s+location_arg)?/i", $sql, $m)) {
                 $rows = self::deckRowsByLocation($m[1], (int) $m[2]);
                 uasort($rows, static fn (array $a, array $b) => $a['location_arg'] <=> $b['location_arg']);
                 if (preg_match('/SELECT\s+follower_id_str\s+FROM\s+follower_deck/i', $sql)) {
@@ -731,7 +738,8 @@ namespace {
     echo "\n[2] actDrawFollowers draws power cards (specific offer + deck count)\n";
 
     // 2a. Draw 2 from the offer (power 2, deckCount 0): both cards move to the hand,
-    // the offer shrinks (and is NOT refilled), the draw is single-use.
+    // the offer is refilled (the untouched cards slide left and the deck tops up the
+    // empty slots), the draw is single-use.
     $g = make_game();
     seed_deck(['h-0', 'h-1'], ['o-0', 'o-1', 'o-2', 'o-3'], ['d-0', 'd-1', 'd-2']);
     Table::$playerResources = [1 => ['coins' => 5]];
@@ -744,8 +752,14 @@ namespace {
         'the second offered card is drawn into the hand', $failures, $checks);
     assert_true($g->followerHandCardIds(1) === ['h-0', 'h-1', 'o-1', 'o-2'], 'the drawn cards are appended to the hand in the picked order', $failures, $checks);
     assert_true($g->countHandCards(1) === 4, 'the hand grew by the 2 drawn cards (2 -> 4)', $failures, $checks);
-    assert_true($g->followerOfferCardIds() === ['o-0', 'o-3'],
-        'the offer shrank to the untouched cards (o-0, o-3) and was NOT refilled', $failures, $checks);
+    // The offer is refilled (p.9 / §7 per-turn refresh): the 2 untouched cards
+    // (o-0, o-3) slide left to slots 0,1 and the deck tops up the 2 empty slots
+    // (d-0, d-1) at slots 2,3.
+    assert_true($g->followerOfferCardIds() === ['o-0', 'o-3', 'd-0', 'd-1'],
+        'the offer is refilled: the untouched cards slide left (o-0, o-3) and the deck tops up the empty slots (d-0, d-1)', $failures, $checks);
+    assert_true($g->countDeckCards() === 1, 'the refill drew 2 cards from the deck (3 -> 1)', $failures, $checks);
+    assert_true((int) Table::$followerDeck['o-3']['location_arg'] === 1 && (int) Table::$followerDeck['d-0']['location_arg'] === 2 && (int) Table::$followerDeck['d-1']['location_arg'] === 3,
+        'the refilled offer is repacked to slots 0..3 (o-3 -> 1, d-0 -> 2, d-1 -> 3)', $failures, $checks);
     assert_true(($g->getCurrentTurn()['recruit_drawn'] ?? 0) === 1, 'actDrawFollowers sets the per-turn single-use flag', $failures, $checks);
     assert_true((new RecruitAction($g))->getArgs()['drawn'] === true, 'getArgs reports drawn = true after the draw', $failures, $checks);
     assert_true($g->hasActionSubActionTaken(), 'actDrawFollowers marks a sub-action taken (opens End Action)', $failures, $checks);
@@ -763,7 +777,12 @@ namespace {
     assert_true(in_array('d-0', $g->followerHandCardIds(1), true), 'the top deck card (d-0) is drawn into the hand', $failures, $checks);
     assert_true(!in_array('d-0', $g->followerOfferCardIds(), true) && Table::$followerDeck['d-0']['location'] === 'hand',
         'the drawn deck card left the draw deck', $failures, $checks);
-    assert_true($g->countDeckCards() === 2, 'the draw deck lost its top card (3 -> 2)', $failures, $checks);
+    // The offer is refilled (p.9 / §7): the 3 untouched cards (o-1, o-2, o-3) slide
+    // left to slots 0..2 and the deck tops up the empty slot 3 (d-1). The deck
+    // lost 2 cards (d-0 to the hand, d-1 to the offer).
+    assert_true($g->countDeckCards() === 1, 'the deck lost 2 cards: d-0 to the hand and d-1 to the refilled offer (3 -> 1)', $failures, $checks);
+    assert_true($g->followerOfferCardIds() === ['o-1', 'o-2', 'o-3', 'd-1'],
+        'the offer slid left (o-1, o-2, o-3) and the deck topped up the empty slot (d-1)', $failures, $checks);
 
     // 2c. All from the deck (power 3, deckCount 3): the three top cards, in order.
     $g = make_game();

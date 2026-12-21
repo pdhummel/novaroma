@@ -209,6 +209,70 @@ CREATE TABLE IF NOT EXISTS `estate_tile` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;
 
 
+-- Estate Tiles Offer + supply (the shared "Upgrade Offer" on the main board,
+-- feature H, bottom-right).
+--
+-- At game start (rulebook setup step 7) the 23 Basic and 7 Special Estate Tiles
+-- are shuffled SEPARATELY. From each shuffled pile the top tiles are shown face
+-- up in the Upgrade Offer (4 Basic in the upper row, 1 Special in the bottom
+-- row) and the rest form two face-down supply stacks (19 Basic, 6 Special).
+-- This table persists the WHOLE set of 30 tiles (offer + both stacks, one row
+-- per tile, like follower_deck persists all 40 Follower Cards) so the Upgrade
+-- action's later refill (take an offer tile, slide the Basic offer left and draw
+-- a new one from the Basic stack, and likewise for the Special) is tracked from
+-- this one table.
+--
+-- This is a SEPARATE concern from the per-player `estate_tile` table above
+-- (that one is a player's 3x3 Production Area grid on their Player Board); this
+-- one is the shared supply/offer on the main board, owned by no player.
+--
+-- The tile CATALOG (which tiles exist — 23 basic + 7 special = 30, their broad
+-- type (basic/special), kind (production / conversion / animal / income / build
+-- / recruit / hippodrome / sail), single-use flag, name and sprite cell) is the
+-- single source of truth in Bga\Games\NovaRoma\EstateTiles; this table only
+-- records the per-game placement of each tile. The front end (Game.js
+-- setupEstateTilesOffer) renders the 5 face-up offer tiles from the persisted
+-- bg_pos_x/bg_pos_y (img/basic-estate-tiles.png / img/special-estate-tiles.png)
+-- and the 2 face-down supply stacks from img/basic-estate-tile-back.png /
+-- img/special-estate-tile-back.png (with a count badge), so the DOM always
+-- matches the backend representation (mirroring follower_deck / emperor_stack).
+--
+-- Columns match EstateTiles::buildSupplyInsertValues() and the INSERT in
+-- Game::setupEstateTiles():
+--   supply_position : order in the shuffled pile (0 = top, drawn first);
+--                     0-22 within the basic pile, 0-6 within the special pile
+--   broad_type      : 'basic' / 'special' (which pile the tile was shuffled in)
+--   tile_id_str     : DOM id of the tile, e.g. 'estate-basic-horse-0'
+--   tile_name       : human readable tile name (from EstateTiles)
+--   kind            : the tile kind (production / conversion / animal / income /
+--                     build / recruit / hippodrome / sail)
+--   single_use      : 1 for the 6 single-use specials (flipped face down after
+--                     use), 0 otherwise
+--   facing          : 0 = face-up (an offer tile), 1 = face-down (a supply tile)
+--   location        : 'offer' (a face-up offer tile) / 'stack' (a face-down
+--                     supply tile)
+--   location_arg    : the offer slot 0-3 for a basic offer tile, 0 for the
+--                     special offer tile, 0 when the tile is in a stack
+--   bg_pos_x / bg_pos_y : sprite background-position of the tile's cell
+CREATE TABLE IF NOT EXISTS `estate_tile_supply` (
+  `id`              INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `supply_position` TINYINT UNSIGNED NOT NULL COMMENT 'Order in the shuffled pile (0 = top, drawn first). 0-22 within basic, 0-6 within special',
+  `broad_type`      VARCHAR(8) NOT NULL COMMENT 'basic / special (which pile the tile was shuffled in)',
+  `tile_id_str`     VARCHAR(48) NOT NULL COMMENT 'DOM id, e.g. estate-basic-horse-0',
+  `tile_name`       VARCHAR(32) NOT NULL DEFAULT '' COMMENT 'Human readable tile name (from EstateTiles)',
+  `kind`            VARCHAR(16) NOT NULL COMMENT 'Tile kind: production / conversion / animal / income / build / recruit / hippodrome / sail',
+  `single_use`      TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '1 = flipped face down after use (the 6 single-use specials), 0 otherwise',
+  `facing`          TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0 = face-up (an offer tile), 1 = face-down (a supply tile)',
+  `location`        VARCHAR(8) NOT NULL DEFAULT 'stack' COMMENT 'offer (a face-up offer tile) / stack (a face-down supply tile)',
+  `location_arg`    TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Offer slot 0-3 (basic) or 0 (special) when location = offer. 0 in a stack',
+  `bg_pos_x`        FLOAT NOT NULL DEFAULT 0 COMMENT 'Sprite background-position X, %',
+  `bg_pos_y`        FLOAT NOT NULL DEFAULT 0 COMMENT 'Sprite background-position Y, %',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_estate_tile_supply_id_str` (`tile_id_str`),
+  UNIQUE KEY `uq_estate_tile_supply_position` (`broad_type`, `supply_position`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;
+
+
 -- Follower draw deck (all 40 Follower Cards).
 --
 -- The Follower Cards are shuffled at game start. This table persists the ENTIRE
