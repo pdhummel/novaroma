@@ -508,11 +508,14 @@ namespace {
     use Bga\Games\NovaRoma\States\BuildAction;
     use Bga\Games\NovaRoma\States\CleanupPhase;
 
-    // Dependency order: GameState (stub, above) -> ForumArea -> Game ->
-    // ForumTurn / ActionStateBase -> concrete action sub-states -> NextPlayer /
-    // CleanupPhase (the transition targets, loaded so their ::class resolves and
-    // their onEnteringState is testable).
+    // Dependency order: GameState (stub, above) -> ForumArea -> EstateTiles ->
+    // Game -> ForumTurn / ActionStateBase -> concrete action sub-states ->
+    // NextPlayer / CleanupPhase (the transition targets, loaded so their ::class
+    // resolves and their onEnteringState is testable). EstateTiles before Game:
+    // NextPlayer::onEnteringState calls Game::refillEstateBasicOffer, which
+    // references EstateTiles, so the class must resolve (no autoloader).
     require __DIR__ . '/../modules/php/ForumArea.php';
+    require __DIR__ . '/../modules/php/EstateTiles.php';
     require __DIR__ . '/../modules/php/FollowerCards.php';
     require __DIR__ . '/../modules/php/Hippodrome.php';
     require __DIR__ . '/../modules/php/Game.php';

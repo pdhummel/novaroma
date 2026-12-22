@@ -2457,6 +2457,317 @@ class Game extends \Bga\GameFramework\Table
         return $state;
     }
 
+    // -------------------------------------------------------------------------
+    // The Upgrade Offer take + refill (rulebook p.8 step 3).
+    //
+    // The Upgrade action takes one offer tile into a player's Production Area and,
+    // at the end of the turn, the Basic offer slides left and a new Basic tile is
+    // drawn from the top of the Basic stack (a Special tile is not replaced until
+    // the Cleanup Phase). These helpers own that: the take (offer -> grid,
+    // discarding a replaced tile), and the per-broad-type slide+refill. The cost
+    // of a take (free / 1 Coin / 1 Wine by slot) comes from
+    // EstateTiles::offerCost (the single source of truth); the caller
+    // (UpgradeAction::actTakeEstateTile) validates and pays it.
+    // -------------------------------------------------------------------------
+
+    /**
+     * The offer row for an estate tile currently in the Upgrade Offer (location =
+     * 'offer'), or null if the tile is not in the offer (it is in a supply stack,
+     * already on a board, or unknown). Returns the broad type, the offer slot
+     * (location_arg, 0-3 for a Basic tile / 0 for the Special) and the tile name,
+     * so the caller can compute the take cost (EstateTiles::offerCost) and
+     * validate the tile is a legal take.
+     *
+     * @param string $tileIdStr the tile's DOM id (tile_id_str)
+     * @return array{broadType: string, slot: int, name: string}|null
+     */
+    public function getEstateOfferTile(string $tileIdStr): ?array
+    {
+        $row = $this->firstRow(
+            $this->getCollectionFromDb(
+                "SELECT broad_type, location_arg, tile_name FROM estate_tile_supply " .
+                "WHERE tile_id_str = '" . addslashes($tileIdStr) . "' AND location = 'offer' LIMIT 1"
+            )
+        );
+        if ($row === null) {
+            return null;
+        }
+        return [
+            'broadType' => (string) $row['broad_type'],
+            'slot'      => (int) $row['location_arg'],
+            'name'      => (string) ($row['tile_name'] ?? ''),
+        ];
+    }
+
+    /**
+     * Remove an estate tile from the shared Upgrade Offer / supply
+     * (estate_tile_supply) after it has been taken into a player's Production
+     * Area (the Upgrade action, rulebook p.8 step 3). The tile now belongs to the
+     * player and lives in the estate_tile grid; its supply row is deleted so the
+     * offer and stack counts (and the front end's estateTileOffer) stay correct.
+     * The per-turn Basic refill (NextPlayer) or the Cleanup Phase (Special) later
+     * slides the offer and draws a replacement from the matching stack.
+     *
+     * @param string $tileIdStr the tile's DOM id (a tile in the offer)
+     * @return void
+     */
+    public function removeEstateTileFromOffer(string $tileIdStr): void
+    {
+        static::DbQuery(
+            "DELETE FROM estate_tile_supply WHERE tile_id_str = '" . addslashes($tileIdStr) . "'"
+        );
+    }
+
+    /**
+     * Take an estate tile from the Upgrade Offer into a player's Production Area
+     * (rulebook p.8 step 3): the tile leaves the shared offer (estate_tile_supply)
+     * and is placed on the player's 3x3 grid (estate_tile), replacing — and thus
+     * discarding from the game — any tile already in the target cell (a cell need
+     * not be empty). The caller (UpgradeAction::actTakeEstateTile) validates the
+     * tile is in the offer and pays its cost (EstateTiles::offerCost); this does
+     * the move.
+     *
+     * @param int    $playerId  the player taking the tile
+     * @param string $tileIdStr the tile's DOM id (a tile currently in the offer)
+     * @param int    $col       grid column 0-2 (the target cell)
+     * @param int    $row       grid row 0-2 (the target cell)
+     * @return array{broadType: string, name: string, col: int, row: int, replaced: bool}
+     *   the taken tile's broad type + name, the cell it was placed in, and whether
+     *   it replaced (and discarded) a tile already there
+     * @throws \RuntimeException if the tile is not in the offer, or the target
+     *   cell is out of range
+     */
+    public function takeEstateTileFromOffer(int $playerId, string $tileIdStr, int $col, int $row): array
+    {
+        $offer = $this->getEstateOfferTile($tileIdStr);
+        if ($offer === null) {
+            throw new \RuntimeException(sprintf('Estate tile %s is not in the offer', $tileIdStr));
+        }
+        if (!PlayerBoard::validateCell($col, $row)) {
+            throw new \RuntimeException(sprintf('Estate cell out of range: (%d, %d)', $col, $row));
+        }
+
+        // Whether the target cell already holds a tile (which is discarded from
+        // the game when the new tile replaces it).
+        $replaced = $this->isEstateCellOccupied($playerId, $col, $row);
+
+        // The tile leaves the shared offer/supply (it is now owned by the player
+        // and lives in the grid), then is placed on the grid — replaceEstateTile
+        // discards (deletes) any tile in the cell before placing, so it is the
+        // single call for both the "empty cell" and the "replace" cases.
+        $this->removeEstateTileFromOffer($tileIdStr);
+        $this->replaceEstateTile($playerId, $col, $row, $tileIdStr, $offer['name']);
+
+        return [
+            'broadType' => $offer['broadType'],
+            'name'      => $offer['name'],
+            'col'       => $col,
+            'row'       => $row,
+            'replaced'  => $replaced,
+        ];
+    }
+
+    /**
+     * Slide the Basic Upgrade Offer left to close the gap a taken Basic tile left,
+     * then draw a new Basic tile from the top of the Basic supply stack into the
+     * emptied slot(s) (rulebook p.8 step 3: "At the end of your turn, if you took
+     * a Basic Tile, slide all the Basic Tiles in the offer to the left. Refill the
+     * empty space with a new tile from the top of the stack."). The Basic offer has
+     * OFFER_BASIC (4) slots; after a single take there is exactly one gap, so the
+     * slide closes it and one stack tile is drawn. A no-op (returns false) when
+     * the Basic offer is already full (no Basic tile was taken this turn); the
+     * caller (NextPlayer) uses the return value to decide whether to re-render.
+     *
+     * @return bool true if the offer was gapped (a Basic tile was taken) and the
+     *   refill ran, false if the offer was full (nothing to refill)
+     */
+    public function refillEstateBasicOffer(): bool
+    {
+        return $this->refillEstateOffer(EstateTiles::TYPE_BASIC, EstateTiles::OFFER_BASIC);
+    }
+
+    /**
+     * Draw a new Special tile into the emptied Special offer slot from the top of
+     * the Special supply stack (the Special half of the Cleanup Phase's Estate
+     * offer refresh, rulebook p.15 step 7). The Special offer has OFFER_SPECIAL
+     * (1) slot; after a take it is empty until the Cleanup Phase, so the Cleanup
+     * Phase (not the per-turn NextPlayer, which must leave the Special untouched —
+     * rulebook p.8) calls this. A no-op (returns false) when the Special offer is
+     * already full.
+     *
+     * @return bool true if the offer was gapped (a Special tile was taken) and
+     *   the refill ran, false if the offer was full (nothing to refill)
+     */
+    public function refillEstateSpecialOffer(): bool
+    {
+        return $this->refillEstateOffer(EstateTiles::TYPE_SPECIAL, EstateTiles::OFFER_SPECIAL);
+    }
+
+    /**
+     * Slide the offer of one broad type left to close the gaps taken tiles left,
+     * then draw from the top of that broad type's supply stack to fill the emptied
+     * slots (the shared body of refillEstateBasicOffer / refillEstateSpecialOffer).
+     * A no-op (returns false) when the offer is already full (nothing was taken);
+     * a slot is left empty only when the matching stack has run out.
+     *
+     * @param string $broadType one of EstateTiles::TYPES
+     * @param int    $offerSize how many slots the offer of this broad type holds
+     *   (EstateTiles::OFFER_BASIC or EstateTiles::OFFER_SPECIAL)
+     * @return bool true if the offer was gapped and the refill ran
+     */
+    private function refillEstateOffer(string $broadType, int $offerSize): bool
+    {
+        // 1. The offer tiles of this broad type, in slot order. If the offer is
+        //    full, nothing was taken this turn — a no-op (like refillFollowerOffer).
+        $filled = count($this->estateOfferSlots($broadType));
+        if ($filled >= $offerSize) {
+            return false;
+        }
+
+        // 2. Slide the remaining offer tiles left to close the gaps (repack
+        //    location_arg to 0..filled-1, preserving slot order).
+        $this->repackEstateOfferSlots($broadType);
+
+        // 3. Fill every still-empty slot (filled .. offerSize-1) from the top of
+        //    the matching stack (the lowest supply_position), leaving a slot empty
+        //    only when the stack has run out (defensive; the stack is large).
+        for ($slot = $filled; $slot < $offerSize; $slot++) {
+            $id = $this->nextEstateStackTileId($broadType);
+            if ($id === null) {
+                break;
+            }
+            $this->moveEstateTileToOffer($id, $slot);
+        }
+
+        return true;
+    }
+
+    /**
+     * The DOM ids of the offer tiles of one broad type, in offer-slot order
+     * (location_arg ascending). Used by refillEstateOffer to count the filled
+     * slots and by repackEstateOfferSlots to slide them left.
+     *
+     * @param string $broadType one of EstateTiles::TYPES
+     * @return array<int, string> the offer tile ids in slot order
+     */
+    private function estateOfferSlots(string $broadType): array
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT tile_id_str FROM estate_tile_supply " .
+            "WHERE location = 'offer' AND broad_type = '" . addslashes($broadType) . "' " .
+            "ORDER BY location_arg ASC"
+        );
+        $ids = [];
+        foreach (is_array($rows) ? $rows : [] as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $ids[] = (string) $row['tile_id_str'];
+        }
+        return $ids;
+    }
+
+    /**
+     * Slide the offer tiles of one broad type left: repack their location_arg to a
+     * contiguous 0..n-1 (preserving slot order) so the gaps taken tiles left close.
+     * The new index is an explicit counter — NOT the foreach key (getCollectionFromDb
+     * may key the rows by the first column, tile_id_str, which would produce an
+     * "Unknown column" SQL error — mirroring the follower_deck repackIndexes gotcha).
+     *
+     * @param string $broadType one of EstateTiles::TYPES
+     * @return void
+     */
+    private function repackEstateOfferSlots(string $broadType): void
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT tile_id_str, location_arg FROM estate_tile_supply " .
+            "WHERE location = 'offer' AND broad_type = '" . addslashes($broadType) . "' " .
+            "ORDER BY location_arg ASC"
+        );
+        $index = 0;
+        foreach (is_array($rows) ? $rows : [] as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            if ((int) $row['location_arg'] !== $index) {
+                static::DbQuery(
+                    "UPDATE estate_tile_supply SET location_arg = " . $index .
+                    " WHERE tile_id_str = '" . addslashes((string) $row['tile_id_str']) . "'"
+                );
+            }
+            $index++;
+        }
+    }
+
+    /**
+     * The DOM id of the top tile of one broad type's supply stack (location =
+     * 'stack', the lowest supply_position — the top of the shuffled pile, drawn
+     * first), or null when the stack is empty. Used by refillEstateOffer to draw
+     * into an emptied offer slot.
+     *
+     * @param string $broadType one of EstateTiles::TYPES
+     * @return string|null the top stack tile's DOM id, or null if the stack is empty
+     */
+    private function nextEstateStackTileId(string $broadType): ?string
+    {
+        $row = $this->firstRow(
+            $this->getCollectionFromDb(
+                "SELECT tile_id_str FROM estate_tile_supply " .
+                "WHERE location = 'stack' AND broad_type = '" . addslashes($broadType) . "' " .
+                "ORDER BY supply_position ASC LIMIT 1"
+            )
+        );
+        return $row === null ? null : (string) $row['tile_id_str'];
+    }
+
+    /**
+     * Draw a supply-stack tile into an offer slot (location = 'offer', slot =
+     * location_arg, face up): the offer-side move the refill performs. The tile
+     * keeps its supply_position (it still orders the stack behind it); only its
+     * location / slot / facing change (the stack -> offer mirror of a take).
+     *
+     * @param string $tileIdStr the tile's DOM id (a tile in the supply stack)
+     * @param int    $slot      the offer slot (0 .. offerSize-1)
+     * @return void
+     */
+    private function moveEstateTileToOffer(string $tileIdStr, int $slot): void
+    {
+        static::DbQuery(
+            "UPDATE estate_tile_supply SET location = 'offer', location_arg = " . (int) $slot .
+            ", facing = " . PlayerBoard::FACING_UP .
+            " WHERE tile_id_str = '" . addslashes($tileIdStr) . "'"
+        );
+    }
+
+    /**
+     * The "estateOfferChanged" notification: the Upgrade Offer + supply changed —
+     * a tile was taken (UpgradeAction::actTakeEstateTile) or the offer was
+     * refilled (NextPlayer / CleanupPhase). It lives on the Table (the single
+     * source of truth) so both callers send the identical payload: the fresh
+     * estate_tile_supply state (getEstateTileOfferState), which the front end
+     * (notif_estateOfferChanged) replaces into gamedatas.estateTileOffer and
+     * re-renders via setupEstateTilesOffer. The log message names the acting
+     * player (the args carry the BGA log keys player_id + player_name).
+     *
+     * @param int    $playerId the player the change is about (the acting player for
+     *   a take; the player who ended their turn for the per-turn Basic refill)
+     * @param string $message  the log message (may use ${player_name})
+     * @return void
+     */
+    public function notifyEstateOfferChanged(int $playerId, string $message): void
+    {
+        $this->bga->notify->all(
+            'estateOfferChanged',
+            $message,
+            [
+                'playerId'        => $playerId,
+                'player_id'       => $playerId,
+                'player_name'     => $this->getPlayerNameById($playerId),
+                'estateTileOffer' => $this->getEstateTileOfferState(),
+            ]
+        );
+    }
+
     /**
      * Get the Follower deck state for the front end: all 40 cards with their
      * current location (deck / offer / hand / row / discard), owner and facing,

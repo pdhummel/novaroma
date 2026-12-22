@@ -52,6 +52,13 @@ class CleanupPhase extends GameState
         // full Cleanup Phase will do this as part of its seven steps.
         $this->game->resetForumPlacements();
 
+        // Step 7 (refresh the Estate offer) — a later step: the per-turn Basic
+        // offer refill already ran at the end of each turn (NextPlayer), so here
+        // only the Special offer needs refreshing — a Special tile taken during the
+        // round was NOT replaced until now (rulebook p.8). When the full Cleanup
+        // Phase lands, call Game::refillEstateSpecialOffer() (a no-op if no Special
+        // was taken) and notify "estateOfferChanged".
+
         $round = $this->game->getRound();
         if ($round < Game::ROUND_COUNT) {
             // Start the next round.

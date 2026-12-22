@@ -74,6 +74,22 @@ class NextPlayer extends GameState
             );
         }
 
+        // Per-turn Basic Estate Offer refill (rulebook p.8 step 3 / design doc §7):
+        // if a Basic Estate Tile was taken this turn (the Upgrade action), slide the
+        // remaining Basic offer tiles left to close the gap and draw a new one from
+        // the top of the Basic supply stack. Like the Follower refill it is a no-op
+        // when the Basic offer is still full (no Basic tile was taken this turn), so
+        // it is safe to run on every turn-end; a taken Special tile is NOT replaced
+        // here (rulebook p.8: "do not replace it until the Cleanup Phase") — that
+        // refill is the Cleanup Phase's step 7 (a later step).
+        $estateRefilled = $this->game->refillEstateBasicOffer();
+        if ($estateRefilled) {
+            $this->game->notifyEstateOfferChanged(
+                $activePlayerId,
+                clienttranslate('The Basic Estate Offer was refilled'),
+            );
+        }
+
         // End the Forum Phase once every player has placed all 3 Patricians.
         $round = $this->game->getRound();
         $placed = $this->game->countPatriciansThisRound($round);

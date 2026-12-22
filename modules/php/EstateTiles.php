@@ -224,6 +224,31 @@ class EstateTiles
     public const LOCATION_STACK = 'stack';
 
     // -------------------------------------------------------------------------
+    // The Upgrade Offer cost (rulebook p.8 step 3: "The cost for each tile is
+    // shown above it (free, 1 Coin, or 1 Wine)").
+    //
+    // The cost is by offer SLOT, not by tile: the two leftmost Basic slots are
+    // free, the two rightmost Basic slots cost 1 Coin each, and the single
+    // Special slot costs 1 Wine. Because the cost follows the slot, it is a pure
+    // function of (broadType, slot) — see offerCost() — and independent of which
+    // tile currently sits in the slot (the offer is re-slotted after each take,
+    // so a tile's cost can change between the time it is offered and the time it
+    // is taken only by the slot it moves to).
+    // -------------------------------------------------------------------------
+
+    /** The tile costs nothing (the two leftmost Basic offer slots). */
+    public const COST_FREE = 'free';
+
+    /** The tile costs a number of Coins (the two rightmost Basic offer slots). */
+    public const COST_COIN = 'coin';
+
+    /** The tile costs a number of Wine (the single Special offer slot). */
+    public const COST_WINE = 'wine';
+
+    /** The two rightmost Basic offer slots (slot index >= this) cost a Coin. */
+    public const BASIC_COSTLY_SLOT = 2;
+
+    // -------------------------------------------------------------------------
     // The tile catalog (single source of truth).
     // -------------------------------------------------------------------------
     //
@@ -932,5 +957,59 @@ class EstateTiles
     {
         $s = rtrim(rtrim(sprintf('%.4F', $v), '0'), '.');
         return $s === '' ? '0' : $s;
+    }
+
+    // -------------------------------------------------------------------------
+    // The Upgrade Offer cost (rulebook p.8 step 3).
+    // -------------------------------------------------------------------------
+
+    /**
+     * The cost of taking the offer tile in the given slot (rulebook p.8 step 3:
+     * "The cost for each tile is shown above it (free, 1 Coin, or 1 Wine)").
+     *
+     *   - Basic offer: the two leftmost slots (0, 1) are FREE; the two rightmost
+     *     slots (2, 3) cost 1 Coin each.
+     *   - Special offer: the single slot (0) costs 1 Wine.
+     *
+     * The cost follows the SLOT (not the tile): when a tile is taken the rest
+     * slide left and a new one is drawn into the emptied slot, so a given tile's
+     * cost is whatever its current slot costs. This is the single source of truth
+     * for the take cost (Game::takeEstateTileFromOffer / UpgradeAction::
+     * actTakeEstateTile read it to validate and pay).
+     *
+     * @param string $broadType one of TYPES (basic / special)
+     * @param int    $slot      the offer slot (location_arg): 0-3 for basic, 0
+     *                          for special
+     * @return array{kind: string, amount: int} the cost — `kind` is one of
+     *   COST_FREE / COST_COIN / COST_WINE and `amount` the number of that resource
+     *   (0 for free, 1 for a Coin or a Wine)
+     * @throws \InvalidArgumentException if the broad type is unknown
+     */
+    public static function offerCost(string $broadType, int $slot): array
+    {
+        if ($broadType === self::TYPE_SPECIAL) {
+            return ['kind' => self::COST_WINE, 'amount' => 1];
+        }
+        if ($broadType !== self::TYPE_BASIC) {
+            throw new \InvalidArgumentException(sprintf('Unknown estate broad type: %s', $broadType));
+        }
+        // Basic: the two rightmost slots (2, 3) cost a Coin; the rest are free.
+        if ($slot >= self::BASIC_COSTLY_SLOT) {
+            return ['kind' => self::COST_COIN, 'amount' => 1];
+        }
+        return ['kind' => self::COST_FREE, 'amount' => 0];
+    }
+
+    /**
+     * Whether a take cost is free (no resource to pay). Convenience for callers
+     * that only need the yes/no (see offerCost for the full cost).
+     *
+     * @param string $broadType one of TYPES
+     * @param int    $slot      the offer slot
+     * @return bool true when the slot costs nothing
+     */
+    public static function offerCostIsFree(string $broadType, int $slot): bool
+    {
+        return self::offerCost($broadType, $slot)['kind'] === self::COST_FREE;
     }
 }

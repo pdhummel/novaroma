@@ -380,6 +380,22 @@ class ForumTurn extends GameState
             // advances / Artisan-spends / End Action are blocked (requireNoPending
             // Reward). Reset per turn so a fresh turn starts with no pending reward.
             'race_reward_pending' => 0,
+            // Whether the Upgrade action's power Influence has been gained this
+            // turn (0/1). The gain is a single step of `power` Influence (rulebook
+            // p.8 step 1), so it is single-use: UpgradeAction reads/writes it
+            // (actGainInfluence, the "influenceGained" gate). The two actions a
+            // Patrician unlocks are always different, so Upgrade runs at most once
+            // per turn and the flag is per-turn (like trade_coins_gained).
+            'upgrade_influence_gained' => 0,
+            // Whether the Upgrade action's Estate Tile has been taken this turn
+            // (0/1). "You may take 1 Estate Tile from the offer" (rulebook p.8
+            // step 3), so the take is single-use: UpgradeAction reads/writes it
+            // (actTakeEstateTile, the "tileTaken" gate). Like the influence gain,
+            // the two actions a Patrician unlocks are always different, so Upgrade
+            // runs at most once per turn and the flag is per-turn. The per-turn
+            // Basic offer refill (NextPlayer) and the Cleanup-Phase Special refill
+            // are driven by the offer's gapped state, not this flag.
+            'upgrade_tile_taken' => 0,
         ];
     }
 
