@@ -13,9 +13,12 @@ use Bga\Games\NovaRoma\Game;
  *
  * After a player ends their turn (ForumTurn::actEndTurn), this state decides
  * what happens next:
- *   - per-turn offer refreshes (Follower / Shipping / Building / Basic Estate)
- *     for the player who just finished — TODO: those offers are not modelled yet
- *     (a later step; design doc §7);
+ *   - the per-turn Follower Offer refresh for the player who just finished
+ *     (rulebook p.9 / design doc §7: slide the remaining offer cards left to
+ *     close the gaps the Recruit draw left, then draw from the deck to fill the
+ *     empty slots — a no-op when the offer is still full, i.e. no card was taken
+ *     from it this turn); the other per-turn offer refreshes (Shipping / Building
+ *     / Basic Estate) are not modelled yet (a later step; design doc §7);
  *   - if every player has placed all 3 Patricians this round, the Forum Phase
  *     ends and the game moves to the Cleanup Phase;
  *   - otherwise, activate the next player (clockwise) and start their turn.
@@ -44,9 +47,32 @@ class NextPlayer extends GameState
         // (matches the original NextPlayer behaviour).
         $this->game->giveExtraTime($activePlayerId);
 
-        // Per-turn offer refreshes (Follower / Shipping / Building / Basic
-        // Estate) for the player who just finished. TODO: these offers are not
-        // modelled yet (a later step); see the design doc §7.
+        // Per-turn Follower Offer refresh (rulebook p.9 / design doc §7): if a
+        // Follower Card was taken from the offer this turn (the Recruit draw),
+        // slide the remaining offer cards left to close the gaps and draw from
+        // the top of the deck to fill the empty slots. It is a no-op when the
+        // offer is still full (no card was taken from it this turn), so it is
+        // safe to run on every turn-end. The other per-turn offer refreshes
+        // (Shipping / Building / Basic Estate) are not modelled yet (a later
+        // step); see the design doc §7.
+        $refilled = $this->game->refillFollowerOffer();
+
+        // Push the refilled offer to the front end only if the offer was actually
+        // gapped (a card was taken this turn): BGA does not re-run setup() on a
+        // state change, so the turn-end refill (which only mutates the follower_deck)
+        // must be pushed via the same "recruitDeckChanged" notification a Recruit
+        // sub-action uses (notif_recruitDeckChanged re-renders the offer via
+        // setupFollowerOffer). A full offer is a no-op, so re-rendering it would be
+        // pointless and would log a misleading "refilled" line. The player here is
+        // the one who just ended their turn; their hand is already up-to-date, so
+        // the notification's private part is a harmless no-op re-render for them.
+        if ($refilled) {
+            $this->game->notifyFollowerDeckChanged(
+                $activePlayerId,
+                clienttranslate('The Follower Offer was refilled'),
+                clienttranslate('The Follower Offer was refilled'),
+            );
+        }
 
         // End the Forum Phase once every player has placed all 3 Patricians.
         $round = $this->game->getRound();

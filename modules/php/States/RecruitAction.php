@@ -19,9 +19,10 @@ use Bga\Games\NovaRoma\FollowerCards;
  * trims an overfull hand. The steps are (rulebook p.9):
  *   1. Draw Follower Cards into the hand equal to the action's power. They may
  *      come from the face-up Follower Offer or the face-down draw deck in any
- *      mix; after the draw the Follower Offer is refilled (the per-turn refresh,
- *      p.9 / design doc §7: slide the remaining cards left, then draw from the
- *      deck to fill the empty slots).
+ *      mix. The Follower Offer is NOT refilled after the draw — the per-turn
+ *      refresh (p.9 / design doc §7: slide the remaining cards left, then draw
+ *      from the deck to fill the empty slots) happens at the end of the turn, in
+ *      NextPlayer::onEnteringState.
  *   2. Optionally play exactly 1 Follower from the hand by paying its cost, which
  *      depends on the power: power 1 → 2 Coins, power 2 → 1 Coin, power 3 → free.
  *      From the 4th Follower onward an extra +1 Influence is also paid (even when
@@ -37,9 +38,10 @@ use Bga\Games\NovaRoma\FollowerCards;
  *     PLUS a count of cards to draw from the face-down deck; the two must sum to
  *     the power. Single-use (the per-turn `recruit_drawn` flag, like Trade's
  *     `trade_coins_gained`). If the deck cannot supply the count, the discard pile
- *     is reshuffled into a new deck first (p.9). After the draw the Follower Offer
- *     is refilled (slide the rest left, then draw from the deck — the per-turn
- *     refresh, p.9 / §7).
+ *     is reshuffled into a new deck first (p.9). The Follower Offer is NOT
+ *     refilled here — the per-turn refresh (slide the rest left, then draw from
+ *     the deck, p.9 / design doc §7) is at the end of the turn, in
+ *     NextPlayer::onEnteringState.
  *   - actDiscardFollowerRow (the 8th-follower room-maker): discard one of the
  *     player's played Followers from the Follower Row to the shared discard pile
  *     (and repack the row). This is the "first perform a Follower card discard
@@ -127,8 +129,8 @@ class RecruitAction extends ActionStateBase
      * Draw Follower Cards into the hand equal to the action's power (rulebook
      * p.9 step 1). The player picks the specific Offer cards to take ($offerCards)
      * and a count of cards to draw from the face-down draw deck ($deckCount); the
-     * two must sum to the power. After the draw the Follower Offer is refilled
-     * (the per-turn refresh, p.9 / design doc §7: slide the remaining cards left,
+     * two must sum to the power. The Follower Offer is NOT refilled after the draw
+     * (the per-turn refresh at the end of the turn, in NextPlayer::onEnteringState, p.9 / design doc §7: slide the remaining cards left,
      * then draw from the deck to fill the empty slots — reshuffling the discard
      * first if the deck runs out). Single-use (the per-turn `recruit_drawn`
      * flag). If the deck cannot supply $deckCount, the discard pile is reshuffled
@@ -209,13 +211,11 @@ class RecruitAction extends ActionStateBase
             $this->game->drawFollowerFromDeckToHand($activePlayerId);
         }
 
-        // Refill the Follower Offer (rulebook p.9 / design doc §7 per-turn
-        // refresh): slide the remaining offer cards left to close the gaps the
-        // drawn cards left, then draw from the top of the deck to fill the empty
-        // slots. It runs after the hand draw, so the offer is topped up from the
-        // cards that follow the hand draw on the deck. A deck that runs out is
-        // reshuffled from the discard first (inside refillFollowerOffer, p.9).
-        $this->game->refillFollowerOffer();
+        // The Follower Offer is NOT refilled here: the per-turn refresh (rulebook
+        // p.9 / design doc §7 — slide the remaining offer cards left and draw from
+        // the deck to fill the empty slots) happens at the END of the turn, in
+        // NextPlayer::onEnteringState (after both actions are resolved and the turn
+        // is handed off). Until then the offer keeps the gap the draw left.
 
         // Mark the draw done (single use) and record the (non-forfeit) sub-action.
         $turn['recruit_drawn'] = 1;
@@ -449,48 +449,26 @@ class RecruitAction extends ActionStateBase
     }
 
     /**
-     * The "recruitDeckChanged" notification: the follower_deck changed (a draw, a
-     * play, a row-discard or a hand-discard). It has two parts (mirroring
-     * TradeAction's discard):
-     *   - PUBLIC (notify->all, every player): the acting player's id + the new hand
-     *     / row counts + the PUBLIC deck (getPublicFollowerDeckState — the offer,
-     *     the Follower Rows, the draw deck and the discard pile, with EVERY player's
-     *     hand blanked). The Follower Row is public (p.9), so other players redraw
-     *     it from here without ever seeing a hand; the log message names the
-     *     player (the args carry the BGA log keys player_id + player_name).
-     *   - PRIVATE (notify->player, the acting player only): their fresh full
-     *     follower_deck state (getFollowerDeckState for themselves, their own hand
-     *     face-up), keeping their hand popup and the "Hand (N)" badge current.
+     * The "recruitDeckChanged" notification for a Recruit sub-action (a draw, a
+     * play, a row-discard or a hand-discard): the follower_deck changed. The
+     * two-part payload (public to all players + a private follow-up to the acting
+     * player) is built by the Table's Game::notifyFollowerDeckChanged (the single
+     * source of truth), so the per-turn Follower Offer refill (NextPlayer::
+     * onEnteringState) sends the identical notification with its own turn-end
+     * message. See there for the payload; here only the per-draw Recruit log
+     * message differs.
      */
     private function notifyRecruitDeckChanged(int $playerId): void
     {
-        $handCount = $this->game->countHandCards($playerId);
-        $rowCount = $this->game->followerRowCount($playerId);
-
-        // PUBLIC part (all players): the public deck (hands blanked) + counts.
-        $this->bga->notify->all(
-            'recruitDeckChanged',
-            clienttranslate('${player_name} changed their Followers (Recruit)'),
-            [
-                'playerId'     => $playerId,
-                'handCount'    => $handCount,
-                'rowCount'     => $rowCount,
-                'followerDeck' => $this->game->getPublicFollowerDeckState(),
-                'player_id'    => $playerId,
-                'player_name'  => $this->game->getPlayerNameById($playerId),
-            ]
-        );
-        // PRIVATE part (the acting player only): their own full deck (hand face-up).
-        $this->bga->notify->player(
+        // The two-part payload builder lives on the Table (Game::
+        // notifyFollowerDeckChanged, the single source of truth), so the per-turn
+        // Follower Offer refill (NextPlayer::onEnteringState) sends the identical
+        // notification with its own turn-end message. Here it is the per-draw
+        // Recruit message.
+        $this->game->notifyFollowerDeckChanged(
             $playerId,
-            'recruitDeckChanged',
+            clienttranslate('${player_name} changed their Followers (Recruit)'),
             clienttranslate('You changed your Followers (Recruit)'),
-            [
-                'playerId'     => $playerId,
-                'handCount'    => $handCount,
-                'rowCount'     => $rowCount,
-                'followerDeck' => $this->game->getFollowerDeckState($playerId),
-            ]
         );
     }
 }

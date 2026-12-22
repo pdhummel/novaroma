@@ -2589,8 +2589,10 @@ export class Game {
         // from the offer via a popup (RecruitAction::openDrawPopup, not by clicking
         // these board cards, so they stay display-only), and the offer / deck are
         // re-rendered after a Recruit by the "recruitDeckChanged" notification
-        // (notif_recruitDeckChanged → setupFollowerOffer). The per-turn offer
-        // refill is a later step.
+        // (notif_recruitDeckChanged → setupFollowerOffer). The per-turn Follower
+        // Offer refill is at turn end (rulebook p.9; NextPlayer::onEnteringState
+        // → refillFollowerOffer), so the offer can be gapped mid-turn and is
+        // topped up by the next notif_recruitDeckChanged.
         this.setupFollowerOffer();
 
         // Set up the Estate Tiles Offer + supply (rulebook setup step 7, feature
@@ -3582,9 +3584,12 @@ export class Game {
     // display-only) and the deck, and the offer / deck (and the affected player's
     // row / hand) are re-rendered after a Recruit by the "recruitDeckChanged"
     // notification (notif_recruitDeckChanged → setupFollowerOffer +
-    // _rebuildPlayerBoard), not a "followerMoved" one. The per-turn / per-round
-    // Follower-offer refill is still a later step (rulebook p.9: at turn end,
-    // slide the offer left to fill gaps and refill from the top of the deck).
+    // _rebuildPlayerBoard), not a "followerMoved" one. The per-turn Follower
+    // Offer refill (rulebook p.9: at turn end, slide the offer left to fill gaps
+    // and refill from the top of the deck) runs at turn end in the backend
+    // (NextPlayer::onEnteringState → refillFollowerOffer) and arrives on the next
+    // notif_recruitDeckChanged; the per-round refresh and the other per-turn
+    // offers (Shipping / Building / Basic Estate) are still later steps.
 
     /**
      * Set up the Follower Offer (4 face-up cards) and the face-down draw-deck
@@ -3625,8 +3630,10 @@ export class Game {
         Game.FOLLOWER_OFFER_LEFT.forEach((left, slot) => {
             const card = bySlot.get(slot);
             if (!card) {
-                // An empty slot (should not happen at game start, where the offer
-                // is always full); skipped defensively.
+                // An empty slot: a Follower was drawn from the offer this turn and
+                // the per-turn refill is at turn end (p.9), so the offer can be
+                // short mid-turn. Skipped defensively (it is full at game start and
+                // after a turn-end refill).
                 return;
             }
             const el = this.createFollowerCard(card, 'nr-follower-offer-card');

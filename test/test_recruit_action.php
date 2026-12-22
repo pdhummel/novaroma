@@ -737,9 +737,10 @@ namespace {
     // -----------------------------------------------------------------------
     echo "\n[2] actDrawFollowers draws power cards (specific offer + deck count)\n";
 
-    // 2a. Draw 2 from the offer (power 2, deckCount 0): both cards move to the hand,
-    // the offer is refilled (the untouched cards slide left and the deck tops up the
-    // empty slots), the draw is single-use.
+    // 2a. Draw 2 from the offer (power 2, deckCount 0): both cards move to the
+    // hand and the offer is NOT refilled (the per-turn refresh is at turn end, in
+    // NextPlayer — see test_action_forfeit). The untouched cards keep their slots,
+    // leaving a gap; the draw is single-use.
     $g = make_game();
     seed_deck(['h-0', 'h-1'], ['o-0', 'o-1', 'o-2', 'o-3'], ['d-0', 'd-1', 'd-2']);
     Table::$playerResources = [1 => ['coins' => 5]];
@@ -752,14 +753,14 @@ namespace {
         'the second offered card is drawn into the hand', $failures, $checks);
     assert_true($g->followerHandCardIds(1) === ['h-0', 'h-1', 'o-1', 'o-2'], 'the drawn cards are appended to the hand in the picked order', $failures, $checks);
     assert_true($g->countHandCards(1) === 4, 'the hand grew by the 2 drawn cards (2 -> 4)', $failures, $checks);
-    // The offer is refilled (p.9 / §7 per-turn refresh): the 2 untouched cards
-    // (o-0, o-3) slide left to slots 0,1 and the deck tops up the 2 empty slots
-    // (d-0, d-1) at slots 2,3.
-    assert_true($g->followerOfferCardIds() === ['o-0', 'o-3', 'd-0', 'd-1'],
-        'the offer is refilled: the untouched cards slide left (o-0, o-3) and the deck tops up the empty slots (d-0, d-1)', $failures, $checks);
-    assert_true($g->countDeckCards() === 1, 'the refill drew 2 cards from the deck (3 -> 1)', $failures, $checks);
-    assert_true((int) Table::$followerDeck['o-3']['location_arg'] === 1 && (int) Table::$followerDeck['d-0']['location_arg'] === 2 && (int) Table::$followerDeck['d-1']['location_arg'] === 3,
-        'the refilled offer is repacked to slots 0..3 (o-3 -> 1, d-0 -> 2, d-1 -> 3)', $failures, $checks);
+    // The offer is NOT refilled after the draw (p.9 / §7: the per-turn refresh is
+    // at turn end, in NextPlayer). The 2 untouched cards keep their slots (o-0 at
+    // slot 0, o-3 at slot 3), leaving a gap at slots 1,2; the deck is untouched.
+    assert_true($g->followerOfferCardIds() === ['o-0', 'o-3'],
+        'the offer is NOT refilled: the untouched cards keep their slots (o-0 at 0, o-3 at 3), leaving a gap', $failures, $checks);
+    assert_true($g->countDeckCards() === 3, 'the deck is untouched (no refill drew from it; still 3)', $failures, $checks);
+    assert_true((int) Table::$followerDeck['o-0']['location_arg'] === 0 && (int) Table::$followerDeck['o-3']['location_arg'] === 3,
+        'the untouched offer cards keep their original slots (o-0 -> 0, o-3 -> 3)', $failures, $checks);
     assert_true(($g->getCurrentTurn()['recruit_drawn'] ?? 0) === 1, 'actDrawFollowers sets the per-turn single-use flag', $failures, $checks);
     assert_true((new RecruitAction($g))->getArgs()['drawn'] === true, 'getArgs reports drawn = true after the draw', $failures, $checks);
     assert_true($g->hasActionSubActionTaken(), 'actDrawFollowers marks a sub-action taken (opens End Action)', $failures, $checks);
@@ -767,7 +768,8 @@ namespace {
     // A second draw is rejected (single use).
     assert_throws(static fn () => (new RecruitAction($g))->actDrawFollowers(['o-0'], 0, 1), 'a second draw is rejected (single use)', $failures, $checks);
 
-    // 2b. A mix: 1 offer + 1 from the deck (power 2).
+    // 2b. A mix: 1 offer + 1 from the deck (power 2). The offer is NOT refilled
+    // after the draw (the per-turn refresh is at turn end, in NextPlayer).
     $g = make_game();
     seed_deck(['h-0'], ['o-0', 'o-1', 'o-2', 'o-3'], ['d-0', 'd-1', 'd-2']);
     Table::$playerResources = [1 => ['coins' => 5]];
@@ -777,12 +779,12 @@ namespace {
     assert_true(in_array('d-0', $g->followerHandCardIds(1), true), 'the top deck card (d-0) is drawn into the hand', $failures, $checks);
     assert_true(!in_array('d-0', $g->followerOfferCardIds(), true) && Table::$followerDeck['d-0']['location'] === 'hand',
         'the drawn deck card left the draw deck', $failures, $checks);
-    // The offer is refilled (p.9 / §7): the 3 untouched cards (o-1, o-2, o-3) slide
-    // left to slots 0..2 and the deck tops up the empty slot 3 (d-1). The deck
-    // lost 2 cards (d-0 to the hand, d-1 to the offer).
-    assert_true($g->countDeckCards() === 1, 'the deck lost 2 cards: d-0 to the hand and d-1 to the refilled offer (3 -> 1)', $failures, $checks);
-    assert_true($g->followerOfferCardIds() === ['o-1', 'o-2', 'o-3', 'd-1'],
-        'the offer slid left (o-1, o-2, o-3) and the deck topped up the empty slot (d-1)', $failures, $checks);
+    // The offer is NOT refilled (p.9 / §7): the 3 untouched cards (o-1, o-2, o-3)
+    // keep their slots (1, 2, 3), leaving a gap at slot 0. The deck lost only d-0
+    // to the hand (d-1, d-2 remain; nothing was drawn to the offer).
+    assert_true($g->countDeckCards() === 2, 'the deck lost only d-0 to the hand (3 -> 2; nothing drawn to the offer)', $failures, $checks);
+    assert_true($g->followerOfferCardIds() === ['o-1', 'o-2', 'o-3'],
+        'the offer is NOT refilled: the untouched cards keep their slots (o-1 at 1, o-2 at 2, o-3 at 3), leaving a gap at slot 0', $failures, $checks);
 
     // 2c. All from the deck (power 3, deckCount 3): the three top cards, in order.
     $g = make_game();

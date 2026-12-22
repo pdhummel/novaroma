@@ -53,10 +53,17 @@ namespace Bga\GameFramework {
     {
         /** @var array<int, array{0:string,1:array}> recorded notify->all calls */
         public array $all = [];
+        /** @var array<int, array{0:int,1:string,2:array}> recorded notify->player calls */
+        public array $player = [];
 
         public function all($id, $text, $args = []): void
         {
             $this->all[] = [$id, $args];
+        }
+
+        public function player($playerId, $id, $text, $args = []): void
+        {
+            $this->player[] = [(int) $playerId, $id, $args];
         }
 
         public function one($playerId, $id, $text, $args = []): void
@@ -121,6 +128,8 @@ namespace Bga\GameFramework {
         /** @var array<int, array<string,int>> in-memory `player` resources,
          *  keyed by player_id then by resource suffix (e.g. "coins"). */
         public static array $playerResources = [];
+        /** @var array<string, array<string,mixed>> in-memory follower_deck rows, keyed by follower_id_str */
+        public static array $followerDeck = [];
 
         public function __construct()
         {
@@ -134,6 +143,7 @@ namespace Bga\GameFramework {
             self::$emperorPlacement = [];
             self::$playerCount = 4;
             self::$playerResources = [];
+            self::$followerDeck = [];
         }
 
         // Framework method the states call (NextPlayer::onEnteringState).
@@ -146,6 +156,15 @@ namespace Bga\GameFramework {
         // here (only its effect on the active player would matter in play).
         public function giveExtraTime($playerId, $seconds = 30): void
         {
+        }
+
+        // The real BGA Table provides getPlayerNameById (the turn-end offer-refill
+        // notification names the player in its log message). The stub has no
+        // player names, so return a deterministic placeholder (the test only
+        // checks the notification carries a player_name string).
+        public function getPlayerNameById(int $playerId): string
+        {
+            return 'Player ' . $playerId;
         }
 
         // Framework read the real Game methods use (isCellOccupied /
@@ -161,6 +180,89 @@ namespace Bga\GameFramework {
         public static function DbQuery($sql)
         {
             self::$queries[] = (string)$sql;
+
+            // ---- follower_deck (the turn-end Follower Offer refill) ---------
+            // NextPlayer::onEnteringState -> Game::refillFollowerOffer reads the
+            // offer (slot order), the deck count and the deck top, then issues
+            // UPDATEs to slide the offer left and draw into the empty slots. Answer
+            // each from the in-memory store; unmatched reads fall through to [] (the
+            // "empty offer / empty deck" answer).
+            if (preg_match("/SELECT\s+COUNT\(\*\)\s+AS\s+n\s+FROM\s+follower_deck\s+WHERE\s+location\s*=\s*'(\w+)'\s+AND\s+owner_player_id\s*=\s*(\d+)/i", $sql, $m)) {
+                return [['n' => count(self::deckRowsByLocation($m[1], (int) $m[2]))]];
+            }
+
+            // MAX(deck_position) (reshuffle: the fresh positions start just above it).
+            if (preg_match("/SELECT\s+MAX\(deck_position\)\s+AS\s+m\s+FROM\s+follower_deck/i", $sql)) {
+                $max = 0;
+                foreach (self::$followerDeck as $r) {
+                    $max = max($max, (int) $r['deck_position']);
+                }
+                return [['m' => $max]];
+            }
+
+            // Top of the draw deck (drawFollowerFromDeckToOffer): lowest deck_position.
+            if (preg_match("/SELECT\s+follower_id_str\s+FROM\s+follower_deck\s+WHERE\s+location\s*=\s*'deck'\s+AND\s+owner_player_id\s*=\s*0\s+ORDER BY\s+deck_position/i", $sql)) {
+                $rows = self::deckRowsByLocation('deck', 0);
+                usort($rows, static fn (array $a, array $b) => $a['deck_position'] <=> $b['deck_position']);
+                return $rows === [] ? [] : [['follower_id_str' => $rows[0]['follower_id_str']]];
+            }
+
+            // Offer ids (followerOfferCardIds): location='offer', slot order.
+            if (preg_match("/SELECT\s+follower_id_str\s+FROM\s+follower_deck\s+WHERE\s+location\s*=\s*'offer'\s+AND\s+owner_player_id\s*=\s*0\s+ORDER BY\s+location_arg/i", $sql)) {
+                $rows = self::deckRowsByLocation('offer', 0);
+                uasort($rows, static fn (array $a, array $b) => $a['location_arg'] <=> $b['location_arg']);
+                return array_values(array_map(static fn (array $r) => ['follower_id_str' => $r['follower_id_str']], $rows));
+            }
+
+            // Discard pile ids (reshuffleFollowerDeck read): location='discard', deck order.
+            if (preg_match("/SELECT\s+follower_id_str\s+FROM\s+follower_deck\s+WHERE\s+location\s*=\s*'discard'\s+AND\s+owner_player_id\s*=\s*0\s+ORDER BY\s+deck_position/i", $sql)) {
+                $rows = self::deckRowsByLocation('discard', 0);
+                usort($rows, static fn (array $a, array $b) => $a['deck_position'] <=> $b['deck_position']);
+                return array_values(array_map(static fn (array $r) => ['follower_id_str' => $r['follower_id_str']], $rows));
+            }
+
+            // Offer repack read (refillFollowerOffer's slide, repackIndexes(0,
+            // 'offer')): the 2-column SELECT for location='offer', owner 0. Keyed by
+            // follower_id_str like the real framework, so a regression where
+            // repackIndexes trusts the foreach key as the new index is caught.
+            if (preg_match("/SELECT\s+follower_id_str,\s*location_arg\s+FROM\s+follower_deck\s+WHERE\s+location\s*=\s*'offer'\s+AND\s+owner_player_id\s*=\s*0\s+ORDER BY\s+location_arg/i", $sql)) {
+                $rows = self::deckRowsByLocation('offer', 0);
+                uasort($rows, static fn (array $a, array $b) => $a['location_arg'] <=> $b['location_arg']);
+                $indexed = [];
+                foreach ($rows as $r) {
+                    $indexed[$r['follower_id_str']] = [
+                        'follower_id_str' => $r['follower_id_str'],
+                        'location_arg'    => $r['location_arg'],
+                    ];
+                }
+                return $indexed;
+            }
+
+            // Generic follower_deck UPDATE (the slide repack + the draw-into-offer
+            // move + the reshuffle move): parse the SET assignments and the WHERE
+            // (id or IN) and apply to the matching in-memory row(s).
+            if (preg_match("/UPDATE\s+follower_deck\s+SET\s+(.+?)\s+WHERE\s+(.+)$/is", $sql, $m)) {
+                $assignments = self::parseAssignments($m[1]);
+                $where = $m[2];
+                $ids = [];
+                if (preg_match("/follower_id_str\s+IN\s*\((.*)\)/i", $where, $inM)) {
+                    preg_match_all("/'([^']*)'/", $inM[1], $all);
+                    $ids = $all[1];
+                } elseif (preg_match("/follower_id_str\s*=\s*'([^']*)'/i", $where, $eqM)) {
+                    $ids = [$eqM[1]];
+                }
+                foreach ($ids as $id) {
+                    $row = self::$followerDeck[$id] ?? null;
+                    if ($row === null) {
+                        continue;
+                    }
+                    foreach ($assignments as $col => $val) {
+                        $row[$col] = $val;
+                    }
+                    self::$followerDeck[$id] = $row;
+                }
+                return;
+            }
 
             if (preg_match('/INSERT INTO `forum_placement`/i', $sql)) {
                 if (preg_match('/VALUES\s*\(\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+)\s*\)/i', $sql, $m)) {
@@ -313,6 +415,32 @@ namespace Bga\GameFramework {
             }
             return null;
         }
+
+        // The follower_deck rows at $location (optionally filtered to $owner),
+        // copied (so the in-memory store is not aliased by the caller).
+        private static function deckRowsByLocation(string $location, ?int $owner = null): array
+        {
+            return array_values(array_filter(
+                self::$followerDeck,
+                static fn (array $r) => $r['location'] === $location
+                    && ($owner === null || (int) $r['owner_player_id'] === $owner)
+            ));
+        }
+
+        // Parse a "col = value, col2 = value2, ..." SET clause into a map. String
+        // values keep their quotes stripped; integer values are cast.
+        private static function parseAssignments(string $s): array
+        {
+            $out = [];
+            foreach (explode(',', $s) as $piece) {
+                if (preg_match("/^\s*(\w+)\s*=\s*'([^']*)'\s*$/", $piece, $m)) {
+                    $out[$m[1]] = $m[2];
+                } elseif (preg_match("/^\s*(\w+)\s*=\s*(-?\d+)\s*$/", $piece, $m)) {
+                    $out[$m[1]] = (int) $m[2];
+                }
+            }
+            return $out;
+        }
     }
 
     // Minimal stand-in for the framework's StateType.
@@ -373,6 +501,7 @@ namespace {
     use Bga\GameFramework\Table;
     use Bga\Games\NovaRoma\ForumArea;
     use Bga\Games\NovaRoma\Game;
+    use Bga\Games\NovaRoma\FollowerCards;
     use Bga\Games\NovaRoma\States\ForumTurn;
     use Bga\Games\NovaRoma\States\NextPlayer;
     use Bga\Games\NovaRoma\States\TradeAction;
@@ -384,6 +513,7 @@ namespace {
     // CleanupPhase (the transition targets, loaded so their ::class resolves and
     // their onEnteringState is testable).
     require __DIR__ . '/../modules/php/ForumArea.php';
+    require __DIR__ . '/../modules/php/FollowerCards.php';
     require __DIR__ . '/../modules/php/Hippodrome.php';
     require __DIR__ . '/../modules/php/Game.php';
     require __DIR__ . '/../modules/php/States/ForumTurn.php';
@@ -463,6 +593,81 @@ namespace {
             0 => 'action-recruit',   1 => 'action-build',     2 => 'action-produce', 3 => 'action-sail',
             4 => 'action-race',      5 => 'action-petition',  6 => 'action-trade',   7 => 'action-upgrade',
         ];
+    }
+
+    /**
+     * Build a follower_deck row (keyed by follower_id_str) for the in-memory store.
+     * Mirrors test_recruit_action's deck_row (only the columns the turn-end refill
+     * path reads are populated).
+     */
+    function deck_row(string $id, int $position, string $location, int $owner, int $arg): array
+    {
+        return [
+            'follower_id_str' => $id,
+            'follower_name'   => $id,
+            'type'            => 'once_per_round',
+            'deck_position'   => $position,
+            'location'        => $location,
+            'location_arg'    => $arg,
+            'owner_player_id' => $owner,
+            'facing'          => 0,
+            'bg_pos_x'        => 0.0,
+            'bg_pos_y'        => 0.0,
+        ];
+    }
+
+    /**
+     * Seed the in-memory follower_deck with a hand, an offer (keyed by slot, gaps
+     * allowed), a draw deck (top first), a row and a discard pile, in that order,
+     * assigning deck positions 0, 1, 2, ... in the order hand, offer, row, deck,
+     * discard (the lowest deck_position is the deck top).
+     *
+     * @param array<int, string> $handIds    hand-indexed (0..n-1)
+     * @param array<int, string> $offerSlots offer-slotted (0..3); gaps are allowed
+     * @param array<int, string> $deckIds    top-first (lowest position first)
+     * @param array<int, string> $rowIds     row-indexed (0..n-1)
+     * @param array<int, string> $discardIds the shared discard pile
+     */
+    function seed_deck(array $handIds, array $offerSlots, array $deckIds, array $rowIds = [], array $discardIds = []): void
+    {
+        Table::$followerDeck = [];
+        $position = 0;
+        foreach ($handIds as $i => $id) {
+            Table::$followerDeck[$id] = deck_row($id, $position++, 'hand', 1, (int) $i);
+        }
+        foreach ($offerSlots as $slot => $id) {
+            Table::$followerDeck[$id] = deck_row($id, $position++, 'offer', 0, (int) $slot);
+        }
+        foreach ($rowIds as $i => $id) {
+            Table::$followerDeck[$id] = deck_row($id, $position++, 'row', 1, (int) $i);
+        }
+        foreach ($deckIds as $id) {
+            Table::$followerDeck[$id] = deck_row($id, $position++, 'deck', 0, 0);
+        }
+        foreach ($discardIds as $id) {
+            Table::$followerDeck[$id] = deck_row($id, $position++, 'discard', 0, 0);
+        }
+    }
+
+    /**
+     * Find the (last) recorded notification with id $id, or null. `all` is recorded
+     * as [id, args] (id at index 0); `player` (the private follow-up) as
+     * [playerId, id, args] (id at index 1). Mirrors test_recruit_action's
+     * find_notify.
+     *
+     * @return array|null
+     */
+    function find_notify(Game $g, string $id, bool $private = false): ?array
+    {
+        $calls = $private ? $g->bga->notify->player : $g->bga->notify->all;
+        $idIndex = $private ? 1 : 0;
+        $found = null;
+        foreach ($calls as $n) {
+            if ($n[$idIndex] === $id) {
+                $found = $n;
+            }
+        }
+        return $found;
     }
 
     echo "== Action-forfeit flow tests ==\n";
@@ -720,6 +925,73 @@ namespace {
     assert_true($args['playerId'] === 1, 'the sub-state getArgs carries the acting player', $failures, $checks);
     assert_true($args['power'] === 1, 'the sub-state getArgs carries the active action power (1)', $failures, $checks);
     assert_true(!array_key_exists('patrician', $args), 'the sub-state getArgs no longer carries a Patrician marker (it is the persistent layer)', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 7. NextPlayer::onEnteringState refills the Follower Offer at turn end (the
+    //    per-turn refresh, rulebook p.9 / design doc §7): slide the remaining
+    //    offer cards left and draw from the deck to fill the empty slots. The
+    //    refill is a no-op when the offer is still full (no card was taken from it
+    //    this turn), so it is safe to run on every turn-end.
+    // -----------------------------------------------------------------------
+    echo "\n[7] NextPlayer refills the Follower Offer at turn end\n";
+
+    // 7a. A gapped offer (o-1, o-2 were taken this turn): the 2 remaining cards
+    // (o-0, o-3) slide left to slots 0,1 and the deck tops up slots 2,3 (d-0, d-1).
+    $g = make_game();
+    seed_deck(['h-0'], [0 => 'o-0', 3 => 'o-3'], ['d-0', 'd-1', 'd-2']);
+    $next = (new NextPlayer($g))->onEnteringState(1);
+    assert_true($next === ForumTurn::class, 'a turn-end still hands off to the next player', $failures, $checks);
+    assert_true($g->followerOfferCardIds() === ['o-0', 'o-3', 'd-0', 'd-1'],
+        'the offer is refilled: the untouched cards slide left (o-0, o-3) and the deck tops up (d-0, d-1)', $failures, $checks);
+    assert_true($g->countDeckCards() === 1, 'the refill drew 2 cards from the deck (3 -> 1)', $failures, $checks);
+    assert_true((int) Table::$followerDeck['o-0']['location_arg'] === 0 && (int) Table::$followerDeck['o-3']['location_arg'] === 1
+        && (int) Table::$followerDeck['d-0']['location_arg'] === 2 && (int) Table::$followerDeck['d-1']['location_arg'] === 3,
+        'the refilled offer is repacked to slots 0..3 (o-0 -> 0, o-3 -> 1, d-0 -> 2, d-1 -> 3)', $failures, $checks);
+
+    // 7a (cont.). The turn-end refill pushes the refilled offer to the front end
+    // via the same "recruitDeckChanged" notification a Recruit sub-action uses (BGA
+    // does not re-run setup() on a state change, so the refill must be pushed): a
+    // public part (every player re-renders the offer) + a private follow-up to the
+    // player who just ended their turn.
+    $publicRefill = find_notify($g, 'recruitDeckChanged');
+    assert_true($publicRefill !== null, 'the turn-end refill sends a public recruitDeckChanged (all players re-render the offer)', $failures, $checks);
+    assert_true(is_array($publicRefill[1]['followerDeck'] ?? null), 'the public recruitDeckChanged carries the follower_deck (so the front end can re-render the offer)', $failures, $checks);
+    $privateRefill = find_notify($g, 'recruitDeckChanged', true);
+    assert_true($privateRefill !== null && $privateRefill[0] === 1, 'the turn-end refill sends a private recruitDeckChanged to the player who ended the turn', $failures, $checks);
+
+    // 7b. A full offer (no card taken this turn) is a no-op: the offer and the deck
+    // are both untouched (no slide, no draw).
+    $g = make_game();
+    seed_deck(['h-0'], [0 => 'o-0', 1 => 'o-1', 2 => 'o-2', 3 => 'o-3'], ['d-0', 'd-1']);
+    $next = (new NextPlayer($g))->onEnteringState(1);
+    assert_true($next === ForumTurn::class, 'a full-offer turn-end still hands off to the next player', $failures, $checks);
+    assert_true($g->followerOfferCardIds() === ['o-0', 'o-1', 'o-2', 'o-3'],
+        'a full offer is a no-op (no slide, no draw)', $failures, $checks);
+    assert_true($g->countDeckCards() === 2, 'a full offer draws nothing from the deck (still 2)', $failures, $checks);
+    assert_true(find_notify($g, 'recruitDeckChanged') === null,
+        'a full offer sends no recruitDeckChanged (nothing changed to re-render, so no misleading "refilled" log line)', $failures, $checks);
+
+    // 7c. A gapped offer with an EMPTY deck reshuffles the discard into a new deck
+    // first, then draws into the empty slots (p.9: "If you ever run out of Follower
+    // cards, shuffle all the discarded Followers to form a new draw deck"). The
+    // order is random, so assert the counts (the offer is topped to 4, 2 of the 3
+    // discard cards fill it, 1 remains in the deck).
+    $g = make_game();
+    seed_deck(['h-0'], [0 => 'o-0', 2 => 'o-2'], [], ['r-0'], ['x-0', 'x-1', 'x-2']);
+    (new NextPlayer($g))->onEnteringState(1);
+    $refilledOffer = $g->followerOfferCardIds();
+    assert_true(count($refilledOffer) === FollowerCards::OFFER_SIZE,
+        'a gapped offer with an empty deck is topped up to a full offer (' . FollowerCards::OFFER_SIZE . ' cards)', $failures, $checks);
+    assert_true(in_array('o-0', $refilledOffer, true) && in_array('o-2', $refilledOffer, true),
+        'the untouched offer cards (o-0, o-2) survive the refill', $failures, $checks);
+    $xInOffer = 0;
+    foreach (['x-0', 'x-1', 'x-2'] as $x) {
+        if (in_array($x, $refilledOffer, true)) {
+            $xInOffer++;
+        }
+    }
+    assert_true($xInOffer === 2, 'exactly 2 of the 3 reshuffled discard cards fill the offer (1 remains in the deck)', $failures, $checks);
+    assert_true($g->countDeckCards() === 1, 'the reshuffled deck still holds 1 card (3 reshuffled, 2 drawn to the offer)', $failures, $checks);
 
     // -----------------------------------------------------------------------
     // Summary

@@ -2774,7 +2774,7 @@ class Game extends \Bga\GameFramework\Table
      * so the offer stays a contiguous strip. This is the offer-side mirror of
      * moveFollowerToHand: it is the only way a card reaches an offer slot (the
      * Recruit draw removes cards from the offer, and refillFollowerOffer draws
-     * fresh ones back into the empty slots).
+     * fresh ones back into the empty slots at the end of the turn).
      *
      * @param int    $slot the offer slot (0 .. OFFER_SIZE-1)
      * @param string $followerIdStr the card's DOM id (follower_id_str)
@@ -2795,7 +2795,7 @@ class Game extends \Bga\GameFramework\Table
      * id (the offer-side mirror of drawFollowerFromDeckToHand: into the offer
      * rather than a hand). The card keeps its deck_position (it still orders the
      * deck behind it); only its location/owner/index change (moveFollowerToOffer).
-     * Used by refillFollowerOffer to top up the offer after a Recruit draw.
+     * Used by refillFollowerOffer to top up the offer at the end of the turn.
      *
      * @param int $slot the offer slot (0 .. OFFER_SIZE-1)
      * @return string the drawn card's DOM id
@@ -2913,8 +2913,9 @@ class Game extends \Bga\GameFramework\Table
      * The DOM ids (follower_id_str) of the cards currently face up in the Follower
      * Offer (location = 'offer', owner 0), in slot order (location_arg). The offer
      * is public; the Recruit action's draw (actDrawFollowers) validates the player
-     * picked cards that are actually in the offer and then refills it
-     * (refillFollowerOffer: slide the rest left and draw from the deck, p.9).
+     * picked cards that are actually in the offer; the offer is then refilled at
+     * the end of the turn (refillFollowerOffer: slide the rest left and draw from
+     * the deck, p.9).
      *
      * @return string[]
      */
@@ -3000,7 +3001,7 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
-     * Refill the Follower Offer after a Recruit draw (rulebook p.9: replace the
+     * Refill the Follower Offer at the end of a turn (rulebook p.9: replace the
      * Follower Cards taken from the Follower Offer). The per-turn refresh of
      * design doc §7, in two steps:
      *   1. Slide the remaining offer cards LEFT to close the gaps the draw left
@@ -3018,9 +3019,12 @@ class Game extends \Bga\GameFramework\Table
      * A full offer (OFFER_SIZE cards) is a no-op (the slide is a no-op and the fill
      * loop does not run).
      *
-     * @return void
+     * @return bool true if the offer was gapped before the refill (a Follower Card
+     *   was taken from it this turn, so it changed and the front end must be re-
+     *   rendered; the caller sends the "recruitDeckChanged" notification); false if
+     *   the offer was already full (a no-op, nothing to re-render).
      */
-    public function refillFollowerOffer(): void
+    public function refillFollowerOffer(): bool
     {
         // 1. Slide the remaining offer cards left to close the gaps the draw left
         //    (repack location_arg to 0..k-1, preserving slot order). The offer is
@@ -3041,6 +3045,74 @@ class Game extends \Bga\GameFramework\Table
             }
             $this->drawFollowerFromDeckToOffer($slot);
         }
+
+        // The offer was gapped (a card was taken this turn) iff it had fewer than
+        // OFFER_SIZE cards after the slide (the slide repacks; it does not add or
+        // remove cards, so this is also the count before the refill). The caller
+        // uses this to decide whether to re-render the front end.
+        return $filled < FollowerCards::OFFER_SIZE;
+    }
+
+    /**
+     * The "recruitDeckChanged" notification: the follower_deck changed — a Recruit
+     * sub-action (a draw, a play, a row-discard or a hand-discard) OR the per-turn
+     * Follower Offer refill at the end of a turn (NextPlayer::onEnteringState ->
+     * refillFollowerOffer). It lives on the Table (the single source of truth) so
+     * both callers send the identical two-part payload (mirroring TradeAction's
+     * discard), differing only in the log message:
+     *   - PUBLIC (notify->all, every player): the player's id + the new hand / row
+     *     counts + the PUBLIC deck (getPublicFollowerDeckState, the offer, the
+     *     Follower Rows, the draw deck and the discard pile, with EVERY player's
+     *     hand blanked). The Follower Row is public (p.9), so other players redraw
+     *     it from here without ever seeing a hand; the log message names the
+     *     player (the args carry the BGA log keys player_id + player_name).
+     *   - PRIVATE (notify->player, that player only): their fresh full
+     *     follower_deck state (getFollowerDeckState for themselves, their own hand
+     *     face-up), keeping their hand popup and the "Hand (N)" badge current.
+     *
+     * The front end re-renders the Follower Offer from this (notif_recruitDeckChanged
+     * -> setupFollowerOffer): BGA does not re-run setup() on a state change, so the
+     * turn-end refill (which only mutates the follower_deck) must be pushed. The
+     * turn-end caller is the player who just ended their turn; their hand is already
+     * up-to-date, so the private part is a harmless no-op re-render for them.
+     *
+     * @param int    $playerId       the player the change is about (the acting
+     *   player for a Recruit sub-action; the player who just ended their turn for
+     *   the turn-end refill)
+     * @param string $publicMessage  the public log message (may use ${player_name})
+     * @param string $privateMessage the private log message (that player only)
+     * @return void
+     */
+    public function notifyFollowerDeckChanged(int $playerId, string $publicMessage, string $privateMessage): void
+    {
+        $handCount = $this->countHandCards($playerId);
+        $rowCount = $this->followerRowCount($playerId);
+
+        // PUBLIC part (all players): the public deck (hands blanked) + counts.
+        $this->bga->notify->all(
+            'recruitDeckChanged',
+            $publicMessage,
+            [
+                'playerId'     => $playerId,
+                'handCount'    => $handCount,
+                'rowCount'     => $rowCount,
+                'followerDeck' => $this->getPublicFollowerDeckState(),
+                'player_id'    => $playerId,
+                'player_name'  => $this->getPlayerNameById($playerId),
+            ]
+        );
+        // PRIVATE part (that player only): their own full deck (hand face-up).
+        $this->bga->notify->player(
+            $playerId,
+            'recruitDeckChanged',
+            $privateMessage,
+            [
+                'playerId'     => $playerId,
+                'handCount'    => $handCount,
+                'rowCount'     => $rowCount,
+                'followerDeck' => $this->getFollowerDeckState($playerId),
+            ]
+        );
     }
 
     /*
