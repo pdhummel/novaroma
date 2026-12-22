@@ -48,7 +48,9 @@ use Bga\Games\NovaRoma\FollowerCards;
  *     from your Follower Row" the rule requires before an 8th play.
  *   - actPlayFollower (step 2): play exactly one Follower from the hand to the row
  *     (cost by power + the 4th-onward Influence surcharge); the row must have room
- *     (< ROW_MAX).
+ *     (< ROW_MAX). Single-use (the per-turn `recruit_played` flag, like the draw's
+ *     `recruit_drawn`): rulebook p.9 step 2 is "You may play exactly 1 Follower
+ *     Card", so a second play this action is rejected.
  *   - actDiscardToSix (step 3): discard the excess (handCount - HAND_MAX) from the
  *     hand to the shared discard pile (only when the hand is over the cap).
  *
@@ -62,8 +64,9 @@ use Bga\Games\NovaRoma\FollowerCards;
  * Front end: each sub-action is an in-state action (no state transition), so BGA
  * does not re-run onEnteringState; each therefore emits:
  *   - "recruitChanged" (every sub-action: the fresh button gates — power /
- *     handCount / rowCount / coins / influence / drawn / subactionTaken — so the
- *     status-bar buttons re-gate, like Trade's "tradeChanged");
+ *     handCount / rowCount / coins / influence / drawn / played /
+ *     subactionTaken — so the status-bar buttons re-gate, like Trade's
+ *     "tradeChanged");
  *   - "recruitDeckChanged" (every sub-action, the follower_deck changed): a PUBLIC
  *     part to all players (the public deck — offer / row / deck / discard, with
  *     every hand blanked, since the Follower Row is public but a hand is not) and
@@ -106,7 +109,10 @@ class RecruitAction extends ActionStateBase
      *   - influence:  the acting player's Influence (the "Play" affordability
      *                 gate for the +1 from the 4th Follower onward);
      *   - drawn:      whether the Follower draw (step 1) has happened yet (it is
-     *                 single-use, like Trade's "gained").
+     *                 single-use, like Trade's "gained");
+     *   - played:     whether the Follower play (step 2) has happened yet (it is
+     *                 single-use too — "you may play exactly 1 Follower Card",
+     *                 rulebook p.9 step 2).
      *
      * @return array<string, mixed>
      */
@@ -121,6 +127,7 @@ class RecruitAction extends ActionStateBase
         $args['coins']     = $this->game->getCoins($playerId);
         $args['influence'] = $this->game->getInfluence($playerId);
         $args['drawn']     = !empty($turn['recruit_drawn']);
+        $args['played']    = !empty($turn['recruit_played']);
 
         return $args;
     }
@@ -277,14 +284,23 @@ class RecruitAction extends ActionStateBase
      *   play — it must be in the acting player's hand
      * @param int    $activePlayerId the acting player
      * @return void
-     * @throws UserException if the Recruit action is not the active one, if the
-     *   card is not in the player's hand, if the Follower Row is full, or if the
-     *   player cannot afford the Coins / Influence of the play
+     * @throws UserException if the Recruit action is not the active one, if a
+     *   Follower has already been played this action (the play is single-use), if
+     *   the card is not in the player's hand, if the Follower Row is full, or if
+     *   the player cannot afford the Coins / Influence of the play
      */
     #[PossibleAction]
     public function actPlayFollower(string $followerId, int $activePlayerId): void
     {
         $this->requireRecruitActive();
+
+        // Single use: "you may play exactly 1 Follower Card" (rulebook p.9 step 2).
+        // The flag lives in the current turn, so it survives a mid-action page
+        // refresh (like the draw's `recruit_drawn`).
+        $turn = $this->game->getCurrentTurn();
+        if (!empty($turn['recruit_played'])) {
+            throw new UserException('You have already played a Follower this Recruit action');
+        }
 
         $power = $this->game->actionPowerOrNull($activePlayerId, self::ACTION_ID);
         if ($power === null) {
@@ -323,6 +339,13 @@ class RecruitAction extends ActionStateBase
             $this->game->addInfluence($activePlayerId, -$cost['influence']);
         }
         $this->game->playFollowerToRow($activePlayerId, $followerId);
+
+        // Mark the play done (single use) so no second Follower can be played this
+        // action (rulebook p.9 step 2: "you may play exactly 1 Follower Card"). The
+        // flag lives in the current turn, so it survives a mid-action page refresh
+        // (like the draw's `recruit_drawn`).
+        $turn['recruit_played'] = 1;
+        $this->game->setCurrentTurn($turn);
 
         // A (non-forfeit) sub-action has been taken: this flips the action's
         // Forfeit / End-Action gate (Forfeit closes, End Action opens).
@@ -424,8 +447,8 @@ class RecruitAction extends ActionStateBase
 
     /**
      * The "recruitChanged" notification: the fresh button gates (the same fields
-     * getArgs sends — power / handCount / rowCount / coins / influence / drawn,
-     * plus the acting player's id and the sub-action flag), so the front end
+     * getArgs sends — power / handCount / rowCount / coins / influence / drawn /
+     * played, plus the acting player's id and the sub-action flag), so the front end
      * re-renders the Recruit sub-state's status-bar buttons after an in-state
      * sub-action (BGA does not re-run onEnteringState without a state transition).
      */
@@ -443,6 +466,7 @@ class RecruitAction extends ActionStateBase
                 'coins'          => $this->game->getCoins($playerId),
                 'influence'      => $this->game->getInfluence($playerId),
                 'drawn'          => !empty($turn['recruit_drawn']),
+                'played'         => !empty($turn['recruit_played']),
                 'subactionTaken' => $this->game->hasActionSubActionTaken(),
             ]
         );

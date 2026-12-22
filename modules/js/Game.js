@@ -1402,7 +1402,9 @@ class PetitionAction extends ActionStateBase {
  *     play is otherwise free). Gated on the Row having room (< ROW_MAX), the hand
  *     holding a card (≥ 1), and the cost being affordable (the cost is shown in
  *     the label; an unaffordable play is omitted, like an unaffordable Race
- *     advance step).
+ *     advance step). Single use: hidden by the `played` gate once a Follower has
+ *     been played this action (rulebook p.9 step 2 is "exactly 1 Follower Card",
+ *     like the draw's `drawn` gate).
  *   - Discard a Follower (from Row) (actDiscardFollowerRow, the 8th-follower
  *     room-maker, step 2): discard one of the player's played Followers from the
  *     Follower Row to the shared discard pile (and repack the Row). Shown while
@@ -1432,7 +1434,8 @@ class PetitionAction extends ActionStateBase {
  *
  * Front-end args (RecruitAction::getArgs / the "recruitChanged" notification): the
  * shared action args (actionId / playerId / power / subactionTaken) plus the
- * button gates `handCount` / `rowCount` / `coins` / `influence` / `drawn`.
+ * button gates `handCount` / `rowCount` / `coins` / `influence` / `drawn` /
+ * `played`.
  */
 class RecruitAction extends ActionStateBase {
     /**
@@ -1441,13 +1444,15 @@ class RecruitAction extends ActionStateBase {
      * cost), `handCount` (gate "Play a Follower" ≥ 1 and "Discard to 6" >
      * HAND_MAX), `rowCount` (gate "Play" < ROW_MAX and "Discard from Row" ≥
      * ROW_MAX, and the 4th-onward Influence), `coins` / `influence` (the play
-     * affordability), `drawn` (hide "Draw N" once used). Kept on the instance so
+     * affordability), `drawn` (hide "Draw N" once used), `played` (hide "Play a
+     * Follower" once a Follower has been played this action — single use). Kept on
+     * the instance so
      * the status-bar buttons re-render (via "recruitChanged") without a state
      * transition.
      *
-     * @type {{power: number|null, handCount: number, rowCount: number, coins: number, influence: number, drawn: boolean}}
+     * @type {{power: number|null, handCount: number, rowCount: number, coins: number, influence: number, drawn: boolean, played: boolean}}
      */
-    _gates = { power: null, handCount: 0, rowCount: 0, coins: 0, influence: 0, drawn: false };
+    _gates = { power: null, handCount: 0, rowCount: 0, coins: 0, influence: 0, drawn: false, played: false };
 
     /**
      * The open Recruit overlay (the draw / play / row-discard / discard-to-six
@@ -1536,12 +1541,14 @@ class RecruitAction extends ActionStateBase {
         }
 
         // 2. Play a Follower (step 2): one hand card to the Row, paying the cost
-        //    (by power + the 4th-onward Influence). Shown while the Row has room
-        //    (< ROW_MAX), the hand holds a card (≥ 1), and the cost is affordable —
-        //    an unaffordable play is omitted (like an unaffordable Race advance
+        //    (by power + the 4th-onward Influence). Shown while no Follower has
+        //    been played yet this action (single use — the `played` gate hides it
+        //    once used, like the draw's `drawn` gate), the Row has room (< ROW_MAX),
+        //    the hand holds a card (≥ 1), and the cost is affordable — an
+        //    unaffordable play is omitted (like an unaffordable Race advance
         //    step). The cost is shown in the label so the player knows before
         //    opening the popup.
-        if (g.rowCount < RecruitAction.ROW_MAX && g.handCount >= 1) {
+        if (!g.played && g.rowCount < RecruitAction.ROW_MAX && g.handCount >= 1) {
             const cost = this._playCost();
             if (g.coins >= cost.coins && g.influence >= cost.influence) {
                 this.bga.statusBar.addActionButton(
@@ -2105,8 +2112,8 @@ class RecruitAction extends ActionStateBase {
      * "recruitChanged" notification). Shared by onEnteringState and
      * notif_recruitChanged.
      *
-     * @param {{power: number|null, handCount: number, rowCount: number, coins: number, influence: number, drawn: boolean}} args
-     * @returns {{power: number|null, handCount: number, rowCount: number, coins: number, influence: number, drawn: boolean}}
+     * @param {{power: number|null, handCount: number, rowCount: number, coins: number, influence: number, drawn: boolean, played: boolean}} args
+     * @returns {{power: number|null, handCount: number, rowCount: number, coins: number, influence: number, drawn: boolean, played: boolean}}
      */
     _gatesFromArgs(args) {
         return {
@@ -2116,6 +2123,7 @@ class RecruitAction extends ActionStateBase {
             coins: Number(args.coins) || 0,
             influence: Number(args.influence) || 0,
             drawn: !!args.drawn,
+            played: !!args.played,
         };
     }
 }
@@ -4790,16 +4798,17 @@ export class Game {
      * / row-discard / discard-to-six) STAYS in the Recruit sub-state (no state
      * transition), so the framework does NOT re-run onEnteringState; the status-bar
      * buttons must be re-rendered here with the fresh gates the backend re-sends
-     * (power / handCount / rowCount / coins / influence / drawn, plus
-     * subactionTaken) — so a used "Draw N" vanishes, "Play a Follower" / "Discard a
-     * Follower (from Row)" / "Discard N down to 6" re-check their gates, and the
+     * (power / handCount / rowCount / coins / influence / drawn / played, plus
+     * subactionTaken) — so a used "Draw N" vanishes, "Play a Follower" (gone once
+     * a Follower has been played, the `played` gate) / "Discard a Follower (from
+     * Row)" / "Discard N down to 6" re-check their gates, and the
      * Forfeit / End-Action switch flips (Forfeit closes, End Action opens, the
      * moment the first sub-action is taken). The board / deck is redrawn separately
      * by the "recruitDeckChanged" notification; the player board (a play's spent
      * Coins / Influence) by the "resourcesChanged" notification (the same payloads
      * the backend sends alongside this one).
      *
-     * @param {{playerId: number, power: number|null, handCount: number, rowCount: number, coins: number, influence: number, drawn: boolean, subactionTaken: boolean}} args
+     * @param {{playerId: number, power: number|null, handCount: number, rowCount: number, coins: number, influence: number, drawn: boolean, played: boolean, subactionTaken: boolean}} args
      */
     async notif_recruitChanged(args) {
         // The buttons are shown only to the acting player (the one whose Recruit

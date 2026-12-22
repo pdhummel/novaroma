@@ -353,6 +353,13 @@ class ForumTurn extends GameState
             // unlocks are always different, so Recruit runs at most once per turn
             // and the flag is per-turn.
             'recruit_drawn'       => 0,
+            // Whether the Recruit action's Follower play has happened this turn
+            // (0/1). "You may play exactly 1 Follower Card" (rulebook p.9 step 2),
+            // so the play is single-use: RecruitAction reads/writes it
+            // (actPlayFollower, the "played" gate). Like the draw flag, the two
+            // actions a Patrician unlocks are always different, so Recruit runs at
+            // most once per turn and the flag is per-turn.
+            'recruit_played'      => 0,
             // The steps already advanced this turn's Race action (0..power +
             // bonus). The steps remaining are `power + race_steps_bonus -
             // race_steps_advanced`; RaceAction read/write it (actAdvanceWheel

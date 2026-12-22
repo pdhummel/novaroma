@@ -668,6 +668,7 @@ namespace {
             'achievement_claimed'  => 0,
             'trade_coins_gained'   => 0,
             'recruit_drawn'        => 0,
+            'recruit_played'       => 0,
         ]);
         (new ForumTurn($g))->actPerformAction('action-recruit', 1);
     }
@@ -730,6 +731,7 @@ namespace {
     assert_true($args['coins'] === 5, 'getArgs carries the acting player coins (5)', $failures, $checks);
     assert_true($args['influence'] === 3, 'getArgs carries the acting player influence (3)', $failures, $checks);
     assert_true($args['drawn'] === false, 'getArgs: the draw has not happened yet (drawn = false)', $failures, $checks);
+    assert_true($args['played'] === false, 'getArgs: no Follower played yet (played = false)', $failures, $checks);
     assert_true($args['subactionTaken'] === false, 'getArgs: no sub-action taken on a fresh action', $failures, $checks);
 
     // -----------------------------------------------------------------------
@@ -956,6 +958,38 @@ namespace {
     assert_throws(static fn () => (new RecruitAction($g))->actPlayFollower('h-0', 1), 'the 4th Follower is rejected with no Influence to pay', $failures, $checks);
     assert_true($g->followerRowCount(1) === 3, 'a rejected play (no Influence) does not touch the row', $failures, $checks);
 
+    // 4i. The play is single-use (rulebook p.9 step 2: "exactly 1 Follower Card"):
+    // a second play this action is rejected even while the player can still afford
+    // it and the row still has room, and the row / resources / hand are untouched
+    // by the rejected second play.
+    $g = make_game();
+    seed_deck(['h-0', 'h-1'], ['o-0', 'o-1', 'o-2', 'o-3'], ['d-0']);
+    Table::$playerResources = [1 => ['coins' => 5, 'influence' => 3]];
+    make_recruit_turn($g, 1);
+    (new RecruitAction($g))->actPlayFollower('h-0', 1); // first play (succeeds): 5 -> 3 Coins
+    assert_true($g->followerRowCount(1) === 1, 'the first play fills the row (0 -> 1)', $failures, $checks);
+    assert_throws(static fn () => (new RecruitAction($g))->actPlayFollower('h-1', 1), 'a second Follower play this action is rejected (single use)', $failures, $checks);
+    assert_true((Table::$playerResources[1]['coins'] ?? 0) === 3, 'a rejected second play spends no Coins (still 3)', $failures, $checks);
+    assert_true((Table::$playerResources[1]['influence'] ?? 0) === 3, 'a rejected second play spends no Influence (still 3)', $failures, $checks);
+    assert_true($g->followerRowCount(1) === 1, 'a rejected second play does not touch the row (still 1)', $failures, $checks);
+    assert_true($g->followerHandCardIds(1) === ['h-1'], 'a rejected second play does not touch the hand (still [h-1])', $failures, $checks);
+    // The recruit_played flag is set after a successful play.
+    assert_true(($g->getCurrentTurn()['recruit_played'] ?? 0) === 1, 'actPlayFollower sets the per-turn single-use flag', $failures, $checks);
+
+    // 4j. A REJECTED play (the row is full) does not set the flag, so the play is
+    // still available once a row-discard frees a slot (mirrors 4f): only a
+    // successful play is single-use.
+    $g = make_game();
+    seed_deck(['h-0'], ['o-0'], ['d-0'], ['r-0', 'r-1', 'r-2', 'r-3', 'r-4', 'r-5', 'r-6']);
+    Table::$playerResources = [1 => ['coins' => 5, 'influence' => 3]];
+    make_recruit_turn($g, 1);
+    assert_throws(static fn () => (new RecruitAction($g))->actPlayFollower('h-0', 1), 'a full row rejects the play (as before)', $failures, $checks);
+    assert_true(($g->getCurrentTurn()['recruit_played'] ?? 0) === 0, 'a rejected play (full row) does not set the flag', $failures, $checks);
+    (new RecruitAction($g))->actDiscardFollowerRow('r-0', 1); // a row-discard does NOT set the flag
+    assert_true(($g->getCurrentTurn()['recruit_played'] ?? 0) === 0, 'a row-discard (a sub-action) does not set the play flag', $failures, $checks);
+    (new RecruitAction($g))->actPlayFollower('h-0', 1); // now succeeds (room made)
+    assert_true(($g->getCurrentTurn()['recruit_played'] ?? 0) === 1, 'the play sets the flag once it succeeds', $failures, $checks);
+
     // -----------------------------------------------------------------------
     // 5. actDiscardToSix: discard the excess down to 6.
     // -----------------------------------------------------------------------
@@ -1041,6 +1075,8 @@ namespace {
     $turn = $g->getCurrentTurn();
     assert_true(array_key_exists('recruit_drawn', $turn), 'a fresh turn carries the recruit_drawn flag', $failures, $checks);
     assert_true($turn['recruit_drawn'] === 0, 'a fresh turn starts with the draw flag reset (0)', $failures, $checks);
+    assert_true(array_key_exists('recruit_played', $turn), 'a fresh turn carries the recruit_played flag', $failures, $checks);
+    assert_true($turn['recruit_played'] === 0, 'a fresh turn starts with the play flag reset (0)', $failures, $checks);
 
     // -----------------------------------------------------------------------
     // 8. The notifications (recruitChanged gates, recruitDeckChanged public+private,
@@ -1100,6 +1136,7 @@ namespace {
     assert_true($rc['playerId'] === 1 && $rc['power'] === 1 && $rc['rowCount'] === 1 && $rc['handCount'] === 1 && $rc['coins'] === 3 && $rc['influence'] === 3,
         'recruitChanged carries the fresh gates (power/rowCount/handCount/coins/influence)', $failures, $checks);
     assert_true($rc['subactionTaken'] === true, 'recruitChanged carries subactionTaken = true', $failures, $checks);
+    assert_true($rc['played'] === true, 'recruitChanged after a play carries played = true (the play gate is now closed)', $failures, $checks);
 
     // A draw emits recruitDeckChanged + recruitChanged (no resourcesChanged — drawing
     // changes no Coins / Influence).
@@ -1113,6 +1150,7 @@ namespace {
     assert_true(find_notify($g, 'resourcesChanged') === null, 'actDrawFollowers emits no resourcesChanged (drawing changes no resources)', $failures, $checks);
     $rc = find_notify($g, 'recruitChanged')[1];
     assert_true($rc['drawn'] === true && $rc['handCount'] === 4, 'recruitChanged after a draw reports drawn=true and the new hand count', $failures, $checks);
+    assert_true($rc['played'] === false, 'recruitChanged after a draw reports played=false (a draw does not open the play gate)', $failures, $checks);
 
     // -----------------------------------------------------------------------
     // 9. Guarded: every sub-action throws when another action is active.
