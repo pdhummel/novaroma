@@ -1368,10 +1368,162 @@ class TradeAction extends ActionStateBase {
     }
 }
 
-/** Upgrade action (skeleton stub). */
+/**
+ * Upgrade action (rulebook p.8).
+ *
+ * The active player may, in any order, take these sub-actions (each an in-state
+ * action — no state transition — so the status-bar buttons are re-rendered by the
+ * "upgradeChanged" notification, NOT by onEnteringState):
+ *   - Gain N Influence (actGainInfluence, step 1): the action's power in
+ *     Influence, once per Upgrade action (hidden by the `influenceGained` gate
+ *     once used). If the gain pushes Influence over the cap of 8, each extra point
+ *     becomes a Coin (the backend applies the over-8-to-coins rule via
+ *     addInfluence / PlayerBoard::splitInfluence).
+ *   - Spend Wine for Influence (actSpendWineForInfluence, step 2): spend 1 Wine
+ *     to gain +1 Influence, repeatable while the player holds Wine (the `wine`
+ *     gate; the button re-checks its gate after each spend). A Wine spent at 8
+ *     Influence again yields a Coin (the same over-8-to-coins rule).
+ * (A third sub-action, Take an Estate Tile, is not wired up yet — it needs the
+ * Estate Offer / grid popups.)
+ *
+ * The two completions from the base are mutually exclusive (rulebook p.7:
+ * forfeit OR take sub-actions, not both):
+ *   - Forfeit (actForfeit): +1 Coin, no powers, complete the action — shown only
+ *     while no sub-action above has been taken (the `_subactionTaken` gate).
+ *   - End Action (actFinish): complete the action, return to the turn — shown
+ *     only once at least one sub-action above has been taken.
+ * Each sub-action (gain / spend) records progress on the backend, which flips the
+ * gate from Forfeit to End Action via the `subactionTaken` field the
+ * "upgradeChanged" notification re-sends; the player board (the gained Influence
+ * and any overflow Coins, the spent Wine) is redrawn by the "resourcesChanged"
+ * notification.
+ *
+ * Front-end args (UpgradeAction::getArgs / the "upgradeChanged" notification): the
+ * shared action args (actionId / playerId / power / subactionTaken) plus the two
+ * button gates `influenceGained` / `wine`.
+ */
 class UpgradeAction extends ActionStateBase {
+    /**
+     * The Upgrade sub-state's button gates (UpgradeAction::getArgs / the
+     * "upgradeChanged" notification): `power` (the "Gain N Influence" amount),
+     * `influenceGained` (hide "Gain N Influence" once used — single use, like
+     * Trade's `gained`), `wine` (gate "Spend Wine for Influence", ≥ 1 — it is
+     * repeatable, so the button re-checks after each spend). Kept on the instance
+     * so the status-bar buttons re-render (via "upgradeChanged") without a state
+     * transition.
+     *
+     * @type {{power: number|null, influenceGained: boolean, wine: number}}
+     */
+    _gates = { power: null, influenceGained: false, wine: 0 };
+
     actionLabel() {
         return 'Upgrade';
+    }
+
+    /**
+     * Store the button gates (from the shared action args) before the base sets
+     * the title and calls renderActionButtons (which reads them).
+     *
+     * @param {ActionSubStateArgs & {influenceGained: boolean, wine: number}} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    onEnteringState(args, isCurrentPlayerActive) {
+        this._gates = this._gatesFromArgs(args);
+        super.onEnteringState(args, isCurrentPlayerActive);
+    }
+
+    /**
+     * Render the Upgrade sub-state's controls in the top status bar, gated by the
+     * button gates (see _gates). Shown only to the active player. Order: the
+     * optional sub-actions first (Gain Influence / Spend Wine), then the single
+     * completion — Forfeit or End Action, mutually exclusive (the `_subactionTaken`
+     * gate): Forfeit while no sub-action has been taken, End Action once one has.
+     *
+     * @param {boolean} isCurrentPlayerActive
+     */
+    renderActionButtons(isCurrentPlayerActive) {
+        if (!isCurrentPlayerActive) {
+            return;
+        }
+        this.bga.statusBar.removeActionButtons();
+
+        // 1. Gain the action's power in Influence (step 1, once per Upgrade
+        //    action). Hidden once `influenceGained`. The power is a number, so
+        //    (like the action title in ActionStateBase) it is interpolated into a
+        //    plain string rather than a _() template; "Influence" has no plural
+        //    form, so only the amount varies.
+        if (!this._gates.influenceGained) {
+            const power = this._gates.power;
+            const gainLabel = power == null
+                ? _('Gain Influence')
+                : `Gain ${power} Influence`;
+            this.bga.statusBar.addActionButton(gainLabel, () => this.onGainInfluence());
+        }
+
+        // 2. Spend 1 Wine for +1 Influence (step 2, repeatable while Wine is held).
+        //    The button re-checks its gate (the `wine` count) after each spend via
+        //    the "upgradeChanged" notification, so it vanishes once Wine is gone.
+        if (this._gates.wine >= 1) {
+            this.bga.statusBar.addActionButton(
+                _('Spend Wine for Influence'),
+                () => this.onSpendWineForInfluence()
+            );
+        }
+
+        // 3/4. The completion is mutually exclusive (rulebook p.7: forfeit OR take
+        //       sub-actions, not both): Forfeit is shown only while no sub-action
+        //       has been taken, End Action only once one has.
+        if (!this._subactionTaken) {
+            // Forfeit: +1 Coin, no powers, complete the action.
+            this.bga.statusBar.addActionButton(_('Forfeit'), () => this.onForfeit());
+        } else {
+            // End Action: complete the action, return to the turn.
+            this.bga.statusBar.addActionButton(_('End Action'), () => this.onEndAction());
+        }
+    }
+
+    // ---- Sub-action handlers (status-bar buttons) -------------------------
+
+    /**
+     * Gain the action's power in Influence (actGainInfluence, step 1, once per
+     * Upgrade action). On success the "resourcesChanged" notification redraws the
+     * gained Influence (and any overflow Coins) and "upgradeChanged" re-gates the
+     * buttons (the "Gain N Influence" button disappears, the Forfeit / End-Action
+     * switch flips).
+     */
+    onGainInfluence() {
+        this.bga.actions.performAction('actGainInfluence', {}).then(() => {});
+    }
+
+    /**
+     * Spend 1 Wine for +1 Influence (actSpendWineForInfluence, step 2, repeatable
+     * while Wine is held). On success the "resourcesChanged" notification redraws
+     * the spent Wine + the gained Influence (or an overflow Coin) and
+     * "upgradeChanged" re-checks the `wine` gate (the button vanishes once Wine is
+     * exhausted) and the Forfeit / End-Action switch.
+     */
+    onSpendWineForInfluence() {
+        this.bga.actions.performAction('actSpendWineForInfluence', {}).then(() => {});
+    }
+
+    // (Forfeit / End Action are inherited from ActionStateBase: onForfeit /
+    //  onEndAction. The completion is chosen in renderActionButtons via the
+    //  _subactionTaken gate.)
+
+    /**
+     * The Upgrade sub-state's button gates from an args object (getArgs / the
+     * "upgradeChanged" notification). Shared by onEnteringState and
+     * notif_upgradeChanged.
+     *
+     * @param {{power: number|null, influenceGained: boolean, wine: number}} args
+     * @returns {{power: number|null, influenceGained: boolean, wine: number}}
+     */
+    _gatesFromArgs(args) {
+        return {
+            power: args.power == null ? null : Number(args.power),
+            influenceGained: !!args.influenceGained,
+            wine: Number(args.wine) || 0,
+        };
     }
 }
 
@@ -4791,6 +4943,32 @@ export class Game {
         this.tradeAction._subactionTaken = !!args.subactionTaken;
         this.tradeAction._gates = this.tradeAction._gatesFromArgs(args);
         this.tradeAction.renderActionButtons(isActive);
+    }
+
+    /**
+     * Handle the "upgradeChanged" notification: an Upgrade sub-action (gain / spend
+     * wine) STAYS in the Upgrade sub-state (no state transition), so the framework
+     * does NOT re-run onEnteringState; the status-bar buttons must be re-rendered
+     * here with the fresh gates the backend re-sends (power / influenceGained /
+     * wine, plus subactionTaken) — so a used "Gain N Influence" vanishes,
+     * "Spend Wine for Influence" re-checks its `wine` gate (vanishing once Wine is
+     * exhausted), and the Forfeit / End-Action switch flips (Forfeit closes, End
+     * Action opens, the moment the first sub-action is taken). The player board
+     * (the gained Influence and any overflow Coins, the spent Wine) is redrawn
+     * separately by the "resourcesChanged" notification (the same payload the
+     * backend sends alongside this one).
+     *
+     * @param {{playerId: number, power: number|null, influenceGained: boolean, wine: number, subactionTaken: boolean}} args
+     */
+    async notif_upgradeChanged(args) {
+        // The buttons are shown only to the acting player (the one whose Upgrade
+        // action this is); a spectator re-renders nothing.
+        const isActive = Number(this.gamedatas && this.gamedatas.me) === Number(args.playerId);
+        // The fresh Forfeit / End-Action gate (a sub-action flips it), plus the
+        // button gates.
+        this.upgradeAction._subactionTaken = !!args.subactionTaken;
+        this.upgradeAction._gates = this.upgradeAction._gatesFromArgs(args);
+        this.upgradeAction.renderActionButtons(isActive);
     }
 
     /**
