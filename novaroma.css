@@ -1819,5 +1819,223 @@
     pointer-events: none;
 }
 
+/* ============ Estate grid (the 3x3 Production Area on each player board) ======
+ *
+ * The player's 3x3 Production Area (rulebook p.8), rendered on the right side of
+ * the coloured player-board art (img/<colour>-player-board.jpg) by Game.js
+ * (renderEstateGrid -> createEstateGrid -> createEstateGridCell). The columns
+ * are the raw materials (stone / wood / wheat, colLabel) and the rows the goods
+ * they produce (coin / wine / horse, rowLabel); each cell is the intersection. An
+ * OCCUPIED cell shows the placed tile's FACE (its sprite cell — the same
+ * rendering as the shared Upgrade Offer tiles, .nr-estate-grid-tile reuses
+ * .nr-estate-tile); an EMPTY cell shows a faint col/row label. The cell data
+ * (col / row / labels / the tile + its sprite fields) comes from the backend
+ * (gamedatas.estateGrids, Game::getEstateGrid); the grid's POSITION is a fixed
+ * part of the printed board, set inline by createEstateGrid from the ESTATE_GRID_
+ * * constants (Game.js) — left / top / width in % of the art, the height
+ * following from the square aspect-ratio below.
+ *
+ *   - .nr-estate-grid             the 3x3 overlay (absolute on the art; display-
+ *                                 only, pointer-events none — the tiles are taken
+ *                                 via the popup, not by clicking the board).
+ *   - .nr-estate-grid-cell        one cell (square; position: relative so the
+ *                                 tile face anchors to it).
+ *   - .nr-estate-grid-cell-empty  an empty cell (faint; shows the col/row label).
+ *   - .nr-estate-grid-cell-occupied an occupied cell (dark; holds the tile face).
+ *   - .nr-estate-grid-cell-label  the faint col/row label in an empty cell.
+ *   - .nr-estate-grid-tile        the placed tile's face (reuse .nr-estate-tile,
+ *                                 overridden to FILL the cell: inset:0 / 100% / no
+ *                                 transform).
+ *   - .nr-estate-grid-tile-name   the name of an UNKNOWN-id tile (no sprite: the
+ *                                 backend sent no broadType), centred in the cell.
+ *   - .nr-estate-grid-cell-selected the selection ring in the Take-an-Estate-
+ *                                 Tile popup (see below).
+ */
+
+/* The 3x3 Production Area overlay on the board art (absolute; display-only). */
+.nr-estate-grid {
+    position: absolute;
+    /* left / top / width set inline (ESTATE_GRID_* in Game.js); the height
+     * follows from the square aspect-ratio (the board art is ~1.88:1 wide, the
+     * grid a square 3x3 overlay on its right side). */
+    aspect-ratio: 1 / 1;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    gap: 1px;
+    padding: 1px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 4px;
+    box-sizing: border-box;
+    /* The board overlay is display-only (inherited by its cells / faces, so a
+     * click never lands on the board grid — the tiles are taken via the popup). */
+    pointer-events: none;
+    z-index: 4;
+}
+
+/* One cell of the grid (square; position: relative so the tile face anchors to
+ * it). */
+.nr-estate-grid-cell {
+    position: relative;
+    aspect-ratio: 1 / 1;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 3px;
+    overflow: hidden;
+    box-sizing: border-box;
+}
+
+/* An empty cell (faint; shows the col/row label so the grid structure reads). */
+.nr-estate-grid-cell-empty {
+    background: rgba(255, 255, 255, 0.04);
+}
+/* An occupied cell (dark; holds the placed tile's face). */
+.nr-estate-grid-cell-occupied {
+    background: rgba(0, 0, 0, 0.4);
+}
+
+/* The faint col/row label in an empty cell (e.g. "stone / coin"). */
+.nr-estate-grid-cell-label {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 2px;
+    font: 500 8px/1.1 system-ui, sans-serif;
+    color: rgba(255, 255, 255, 0.5);
+    pointer-events: none;
+}
+
+/* The placed tile's face: reuse .nr-estate-tile (the sprite sheet + the inline
+ * background-position from createEstateTile), overridden to FILL the cell —
+ * inset:0 / 100% / no transform (the offer tile's absolute + translate + 4.4%
+ * size do not apply here). */
+.nr-estate-grid-tile {
+    left: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    height: 100%;
+    transform: none;
+    border-radius: 2px;
+    z-index: 1;
+    /* Display-only: a click passes through to the cell (so the popup can select
+     * the cell by clicking its tile). */
+    pointer-events: none;
+}
+
+/* The name of an UNKNOWN-id tile (no sprite: the backend sent no broadType),
+ * centred in the cell. */
+.nr-estate-grid-tile-name {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 2px;
+    font: 700 8px/1.1 system-ui, sans-serif;
+    color: #fff;
+    text-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
+    background: rgba(40, 30, 50, 0.85);
+    pointer-events: none;
+}
+
+/* ============ Take-an-Estate-Tile popup (Upgrade action, step 3) ==============
+ *
+ * The full-screen picker (Game.js UpgradeAction.openTakeEstateTilePopup) reuses
+ * the hand-reveal popup's shell (.nr-follower-hand-popup*) and the Trade/Recruit
+ * card-select classes (.nr-trade-selectable / .nr-trade-selected / the confirm
+ * footer .nr-trade-popup-*). It shows the 5 offer tiles (selectable, each with
+ * its slot cost) and the player's 3x3 grid (clickable cells), then confirms.
+ */
+
+/* The running selection line ("Take "X" (cost) into cell Y"). */
+.nr-upgrade-popup-info {
+    font: 500 13px/1.3 system-ui, sans-serif;
+    color: #e8e2d0;
+    text-align: center;
+}
+
+/* The row of selectable offer tiles (a flex wrap, centred). */
+.nr-upgrade-popup-offer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    justify-content: center;
+    align-items: center;
+}
+
+/* The offer tiles in the popup are sized for the popup (the base .nr-estate-tile
+ * is absolute + 4.4% for the board); here they flow in the flex row. */
+.nr-follower-hand-popup .nr-upgrade-popup-offer .nr-estate-offer-tile {
+    position: relative;
+    width: 92px;
+    height: 92px;
+    transform: none;
+}
+
+/* The slot cost badge (free / 1 Coin / 1 Wine) on a popup offer tile. */
+.nr-upgrade-offer-cost {
+    position: absolute;
+    top: 0;
+    right: 0;
+    min-width: 18px;
+    padding: 1px 4px;
+    font: 700 10px/1.4 system-ui, sans-serif;
+    color: #1a1622;
+    background: #f2c14e;
+    border-radius: 0 3px 0 6px;
+    text-align: center;
+    z-index: 2;
+    pointer-events: none;
+}
+
+/* The grid wrapper (a title above the 3x3 grid). */
+.nr-upgrade-popup-grid-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+}
+.nr-upgrade-popup-grid-title {
+    font: 600 12px/1.2 system-ui, sans-serif;
+    color: rgba(255, 255, 255, 0.7);
+    text-align: center;
+}
+
+/* The popup's 3x3 grid (normal flow, centred; a fixed width so the cells have a
+ * definite size — the board grid's absolute positioning does not apply here). */
+.nr-upgrade-popup-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    gap: 2px;
+    width: 222px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 4px;
+    padding: 2px;
+    box-sizing: border-box;
+}
+/* The popup's cells are clickable (the board's are display-only) + brighten on
+ * hover. */
+.nr-upgrade-popup-grid .nr-estate-grid-cell {
+    cursor: pointer;
+}
+.nr-upgrade-popup-grid .nr-estate-grid-cell:hover {
+    border-color: rgba(242, 193, 78, 0.6);
+}
+/* The selected cell's ring (the offer tiles use .nr-trade-selected, the cells
+ * use this — a separate highlight so the two selections read independently). */
+.nr-estate-grid-cell-selected {
+    outline: 3px solid #f2c14e;
+    outline-offset: -3px;
+    z-index: 3;
+}
+
 
 

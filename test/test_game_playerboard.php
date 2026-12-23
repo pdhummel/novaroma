@@ -246,11 +246,16 @@ namespace Bga\GameFramework {
 namespace {
     use Bga\Games\NovaRoma\Game;
     use Bga\Games\NovaRoma\PlayerBoard;
+    use Bga\Games\NovaRoma\EstateTiles;
     use Bga\GameFramework\BgaStub;
     use Bga\GameFramework\Table;
 
     require __DIR__ . '/../modules/php/ForumArea.php';
     require __DIR__ . '/../modules/php/PlayerBoard.php';
+    // EstateTiles before Game: getEstateGrid / getEstateGridState now enrich an
+    // occupied cell with the tile's sprite (broadType / kind / singleUse /
+    // bgPosX / bgPosY) looked up from the EstateTiles catalog.
+    require __DIR__ . '/../modules/php/EstateTiles.php';
     require __DIR__ . '/../modules/php/Hippodrome.php';
     require __DIR__ . '/../modules/php/Game.php';
 
@@ -579,6 +584,105 @@ namespace {
     assert_true($t10['occupied'] === true && $t10['tile_id_str'] === 'estate-basic-2', 'player 10 cell (1,1) is filled', $failures, $checks);
     $t5 = $state[5][PlayerBoard::cellKey(1, 1)];
     assert_true($t5['occupied'] === false, 'player 5 (no tiles) has an empty grid', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 12. getEstateGrid enriches an occupied cell with the placed tile's sprite
+    //     (broadType / kind / singleUse / bgPosX / bgPosY) from the EstateTiles
+    //     catalog — the data the front end (Game.js renderEstateGrid /
+    //     createEstateGridCell) uses to draw the placed tile's FACE, exactly like
+    //     the shared Upgrade Offer tiles. Every earlier section used FAKE ids
+    //     (estate-basic-1, estate-special-1, …) that EstateTiles::byId rejects, so
+    //     this "known tile" branch — the one that makes a placed tile render its
+    //     face — was otherwise unexercised.
+    // -----------------------------------------------------------------------
+    echo "\n[12] getEstateGrid sprite enrichment (real catalog tiles)\n";
+
+    // Pick a real basic and a real special tile from the catalog (dynamic, so the
+    // test survives a catalog rename). Their front-end projections (frontEndTile)
+    // are the catalog's single source of truth for a tile's face — the very data
+    // the front end consumes.
+    $all = EstateTiles::tiles();
+    $realBasic = null;
+    $realSpecial = null;
+    foreach ($all as $t) {
+        if ($t['broadType'] === 'basic' && $realBasic === null) $realBasic = $t;
+        if ($t['broadType'] === 'special' && $realSpecial === null) $realSpecial = $t;
+    }
+    assert_true($realBasic !== null && $realSpecial !== null, 'catalog has a basic and a special tile', $failures, $checks);
+    $basicId = $realBasic['id'];
+    $specialId = $realSpecial['id'];
+    $feBasic = EstateTiles::frontEndTile($basicId);
+    $feSpecial = EstateTiles::frontEndTile($specialId);
+    // The raw catalog defs + their independently-computed sprite positions (used
+    // to cross-check the enrichment, so the test is not a tautology on
+    // frontEndTile).
+    $defBasic = EstateTiles::byId($basicId);
+    $posBasic = EstateTiles::spritePosition($defBasic['spriteCol'], $defBasic['spriteRow'], $defBasic['sprite']);
+    $defSpecial = EstateTiles::byId($specialId);
+    $posSpecial = EstateTiles::spritePosition($defSpecial['spriteCol'], $defSpecial['spriteRow'], $defSpecial['sprite']);
+
+    $g = make_game();
+    Table::seedPlayer(1);
+    $g->placeEstateTile(1, 0, 0, $basicId, $feBasic['name'], PlayerBoard::FACING_UP);
+    $g->placeEstateTile(1, 2, 2, $specialId, $feSpecial['name'], PlayerBoard::FACING_DOWN);
+    $grid = $g->getEstateGrid(1);
+
+    // Cell (0,0): the basic tile, enriched with the catalog's sprite fields.
+    $e0 = $grid[PlayerBoard::cellKey(0, 0)];
+    assert_true($e0['tile_id_str'] === $basicId, 'enrichment: cell (0,0) holds the real basic tile', $failures, $checks);
+    // The sprite fields are PRESENT (the key contract: an unknown id omits them).
+    foreach (['broadType', 'kind', 'singleUse', 'bgPosX', 'bgPosY'] as $f) {
+        assert_true(array_key_exists($f, $e0), "enrichment: cell (0,0) carries $f", $failures, $checks);
+    }
+    // They MATCH the catalog's front-end projection (the FE's source of truth) …
+    assert_true($e0['broadType'] === $feBasic['broadType'], 'enrichment: basic broadType matches frontEndTile', $failures, $checks);
+    assert_true($e0['kind'] === $feBasic['kind'], 'enrichment: basic kind matches frontEndTile', $failures, $checks);
+    assert_true((bool) $e0['singleUse'] === (bool) $feBasic['singleUse'], 'enrichment: basic singleUse matches frontEndTile', $failures, $checks);
+    assert_true((float) $e0['bgPosX'] === (float) $feBasic['bgPosX'], 'enrichment: basic bgPosX matches frontEndTile', $failures, $checks);
+    assert_true((float) $e0['bgPosY'] === (float) $feBasic['bgPosY'], 'enrichment: basic bgPosY matches frontEndTile', $failures, $checks);
+    // … and the position is computed from the right sprite cell (an independent
+    // spritePosition call — breaks any tautology with frontEndTile).
+    assert_true((float) $e0['bgPosX'] === (float) $posBasic['x'], 'enrichment: basic bgPosX == spritePosition(spriteCol, spriteRow)', $failures, $checks);
+    assert_true((float) $e0['bgPosY'] === (float) $posBasic['y'], 'enrichment: basic bgPosY == spritePosition(spriteCol, spriteRow)', $failures, $checks);
+    // And broadType/kind/singleUse are copied verbatim from the raw catalog def.
+    assert_true($e0['broadType'] === $defBasic['broadType'], 'enrichment: basic broadType copied from the catalog def', $failures, $checks);
+    assert_true($e0['kind'] === $defBasic['kind'], 'enrichment: basic kind copied from the catalog def', $failures, $checks);
+    assert_true((bool) $e0['singleUse'] === (bool) $defBasic['singleUse'], 'enrichment: basic singleUse copied from the catalog def', $failures, $checks);
+
+    // Cell (2,2): the special tile, enriched too.
+    $e2 = $grid[PlayerBoard::cellKey(2, 2)];
+    assert_true($e2['broadType'] === $feSpecial['broadType'], 'enrichment: special broadType matches frontEndTile', $failures, $checks);
+    assert_true((bool) $e2['singleUse'] === (bool) $feSpecial['singleUse'], 'enrichment: special singleUse matches frontEndTile', $failures, $checks);
+    assert_true((float) $e2['bgPosX'] === (float) $posSpecial['x'], 'enrichment: special bgPosX == spritePosition(spriteCol, spriteRow)', $failures, $checks);
+    assert_true((float) $e2['bgPosY'] === (float) $posSpecial['y'], 'enrichment: special bgPosY == spritePosition(spriteCol, spriteRow)', $failures, $checks);
+
+    // An empty cell is NOT enriched (no sprite fields — the FE shows a label).
+    $eEmpty = $grid[PlayerBoard::cellKey(1, 1)];
+    assert_true($eEmpty['occupied'] === false, 'enrichment: empty cell not occupied', $failures, $checks);
+    assert_true(!array_key_exists('broadType', $eEmpty), 'enrichment: empty cell has no broadType', $failures, $checks);
+    assert_true(!array_key_exists('bgPosX', $eEmpty), 'enrichment: empty cell has no bgPosX', $failures, $checks);
+
+    // A FAKE id (not in the catalog) is occupied but NOT enriched — the FE falls
+    // back to the name-only rendering. This locks in the boundary the enrichment
+    // relies on (EstateTiles::byId returns null for an unknown id).
+    $g = make_game();
+    Table::seedPlayer(1);
+    $g->placeEstateTile(1, 0, 1, 'estate-basic-not-a-real-id', 'Fake', PlayerBoard::FACING_UP);
+    $grid2 = $g->getEstateGrid(1);
+    $eFake = $grid2[PlayerBoard::cellKey(0, 1)];
+    assert_true($eFake['occupied'] === true && $eFake['tile_id_str'] === 'estate-basic-not-a-real-id', 'enrichment: a fake id still occupies the cell', $failures, $checks);
+    assert_true(!array_key_exists('broadType', $eFake), 'enrichment: a fake id is NOT enriched (name-only fallback)', $failures, $checks);
+
+    // getEstateGridState carries the same enrichment (what getAllDatas sends the
+    // front end on setup).
+    $g = make_game();
+    Table::seedPlayer(1);
+    $g->placeEstateTile(1, 0, 0, $basicId, $feBasic['name'], PlayerBoard::FACING_UP);
+    $state = $g->getEstateGridState();
+    $s0 = $state[1][PlayerBoard::cellKey(0, 0)];
+    assert_true(($s0['broadType'] ?? null) === $feBasic['broadType'], 'enrichment: getEstateGridState carries broadType', $failures, $checks);
+    assert_true((float) ($s0['bgPosX'] ?? -1) === (float) $feBasic['bgPosX'], 'enrichment: getEstateGridState carries bgPosX', $failures, $checks);
+    assert_true((float) ($s0['bgPosY'] ?? -1) === (float) $feBasic['bgPosY'], 'enrichment: getEstateGridState carries bgPosY', $failures, $checks);
 
     // -----------------------------------------------------------------------
     // Summary

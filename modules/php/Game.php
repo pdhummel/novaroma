@@ -2291,13 +2291,25 @@ class Game extends \Bga\GameFramework\Table
     /**
      * The 3x3 Estate grid for a player: the 9 cells (PlayerBoard::gridCells
      * order, row-major), each carrying its indices and resource labels plus the
-     * tile occupying it (null for an empty cell).
+     * tile occupying it (null for an empty cell). An OCCUPIED cell is also
+     * enriched with the tile's sprite fields (broadType / kind / singleUse /
+     * bgPosX / bgPosY, from estateGridCellSprite — the EstateTiles catalog, the
+     * single source of truth for a tile's art) so the front end can draw the
+     * placed tile's FACE (its sprite cell + sheet) exactly like the shared
+     * Upgrade Offer tiles. An unknown tile_id_str (e.g. a test placeholder not in
+     * the catalog) yields a cell with just the base fields (the sprite fields are
+     * optional; the front end then shows only the tile name).
+     *
+     * The SELECT that loads the cells is unchanged (only the returned array is
+     * enriched), so the grid's SQL contract and its tests are untouched.
      *
      * @param int $playerId
      * @return array<int, array{
      *     col: int, row: int, colLabel: string, rowLabel: string, label: string,
      *     tile_id_str: string|null, tile_name: string|null,
-     *     facing: int, occupied: bool}>
+     *     facing: int, occupied: bool,
+     *     broadType?: string, kind?: string, singleUse?: bool,
+     *     bgPosX?: float, bgPosY?: float}>
      */
     public function getEstateGrid(int $playerId): array
     {
@@ -2322,7 +2334,7 @@ class Game extends \Bga\GameFramework\Table
         foreach (PlayerBoard::gridCells() as $cell) {
             $key = PlayerBoard::cellKey($cell['col'], $cell['row']);
             $tile = $byKey[$key] ?? null;
-            $grid[] = [
+            $gridCell = [
                 'col'         => $cell['col'],
                 'row'         => $cell['row'],
                 'colLabel'    => $cell['colLabel'],
@@ -2333,14 +2345,62 @@ class Game extends \Bga\GameFramework\Table
                 'facing'      => $tile['facing'] ?? PlayerBoard::FACING_UP,
                 'occupied'    => $tile !== null,
             ];
+            // An occupied cell carries the tile's sprite (the front end draws the
+            // placed tile's face from it); skipped for an unknown id.
+            if ($tile !== null) {
+                $sprite = $this->estateGridCellSprite((string) $tile['tile_id_str']);
+                if ($sprite !== null) {
+                    $gridCell += $sprite;
+                }
+            }
+            $grid[] = $gridCell;
         }
         return $grid;
     }
 
     /**
+     * The sprite fields for an occupied Estate grid cell, looked up from the
+     * EstateTiles catalog (the single source of truth for a tile's art): the
+     * broad type (which sprite sheet), the kind / single-use flag (for styling)
+     * and the sprite cell's CSS background-position (bgPosX/bgPosY, from
+     * EstateTiles::spritePosition). This is the pure-data half the front end
+     * (Game.js renderEstateGrid) renders verbatim, so a placed tile's face always
+     * matches the offer tiles.
+     *
+     * Returns null for an unknown tile_id_str (a placeholder not in the catalog,
+     * e.g. a test's fake id) — the caller then sends only the cell's base fields
+     * (the sprite fields are optional), and the front end shows just the name.
+     *
+     * @param string $tileIdStr the cell's tile_id_str
+     * @return array{broadType: string, kind: string, singleUse: bool, bgPosX: float, bgPosY: float}|null
+     */
+    private function estateGridCellSprite(string $tileIdStr): ?array
+    {
+        $def = EstateTiles::byId($tileIdStr);
+        if ($def === null) {
+            return null;
+        }
+        $pos = EstateTiles::spritePosition(
+            (int) $def['spriteCol'],
+            (int) $def['spriteRow'],
+            (string) $def['sprite']
+        );
+        return [
+            'broadType' => (string) $def['broadType'],
+            'kind'      => (string) $def['kind'],
+            'singleUse' => (bool) $def['singleUse'],
+            'bgPosX'    => (float) $pos['x'],
+            'bgPosY'    => (float) $pos['y'],
+        ];
+    }
+
+    /**
      * Every player's 3x3 Estate grid, keyed by player id (for getAllDatas). A
      * player with no tiles still gets a full 9-cell grid (every cell empty), so
-     * the front end always renders a complete board.
+     * the front end always renders a complete board. Each grid has the
+     * getEstateGrid shape (an occupied cell is enriched with the tile's sprite
+     * fields — broadType / kind / singleUse / bgPosX / bgPosY — from the
+     * EstateTiles catalog, so the front end draws the placed tile's face).
      *
      * @return array<int, array> player_id => grid (getEstateGrid shape)
      */
@@ -2376,7 +2436,7 @@ class Game extends \Bga\GameFramework\Table
             foreach ($cells as $cell) {
                 $key = PlayerBoard::cellKey($cell['col'], $cell['row']);
                 $tile = $tiles[$key] ?? null;
-                $grid[] = [
+                $gridCell = [
                     'col'         => $cell['col'],
                     'row'         => $cell['row'],
                     'colLabel'    => $cell['colLabel'],
@@ -2387,6 +2447,15 @@ class Game extends \Bga\GameFramework\Table
                     'facing'      => $tile['facing'] ?? PlayerBoard::FACING_UP,
                     'occupied'    => $tile !== null,
                 ];
+                // An occupied cell carries the tile's sprite (the front end draws
+                // the placed tile's face from it); skipped for an unknown id.
+                if ($tile !== null) {
+                    $sprite = $this->estateGridCellSprite((string) $tile['tile_id_str']);
+                    if ($sprite !== null) {
+                        $gridCell += $sprite;
+                    }
+                }
+                $grid[] = $gridCell;
             }
             $state[$pid] = $grid;
         }

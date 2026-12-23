@@ -111,8 +111,13 @@
  * the backend (Game::getEstateGrid / getEstateGridState). The grid columns are
  * labelled stone/wood/wheat (colLabel) and the rows coin/wine/horse
  * (rowLabel); `label` is "colLabel / rowLabel". A tile occupies the cell when
- * `occupied` is true (otherwise tile_id_str / tile_name are null). The front
- * end renders these verbatim.
+ * `occupied` is true (otherwise tile_id_str / tile_name are null). When a tile
+ * is present the backend ALSO enriches the cell with the tile's sprite fields
+ * (broadType / kind / singleUse / bgPosX / bgPosY, from the EstateTiles catalog)
+ * so the front end can draw the placed tile's FACE (its sprite cell + sheet)
+ * exactly like the shared Upgrade Offer tiles — EXCEPT for an unknown id (a
+ * placeholder), where those fields are absent and only the name is shown. The
+ * front end renders these verbatim.
  *
  * @typedef {Object} EstateGridCell
  * @property {number}       col         grid column 0-2 (0 = stone, 1 = wood, 2 = wheat)
@@ -124,6 +129,11 @@
  * @property {string|null}  tile_name   human readable name, or null when the cell is empty
  * @property {number}       facing      0 = face-up, 1 = face-down (a used single-use tile)
  * @property {boolean}      occupied    whether a tile occupies the cell
+ * @property {string}       [broadType] "basic" | "special" — which sprite sheet (only when occupied + known id)
+ * @property {string}       [kind]      the tile kind (production/conversion/animal/…) (only when occupied + known id)
+ * @property {boolean}      [singleUse] true for a single-use special tile (only when occupied + known id)
+ * @property {number}       [bgPosX]    sprite background-position X, % (only when occupied + known id)
+ * @property {number}       [bgPosY]    sprite background-position Y, % (only when occupied + known id)
  */
 /**
  * One card of the Follower deck as produced by the backend
@@ -1383,8 +1393,15 @@ class TradeAction extends ActionStateBase {
  *     to gain +1 Influence, repeatable while the player holds Wine (the `wine`
  *     gate; the button re-checks its gate after each spend). A Wine spent at 8
  *     Influence again yields a Coin (the same over-8-to-coins rule).
- * (A third sub-action, Take an Estate Tile, is not wired up yet — it needs the
- * Estate Offer / grid popups.)
+ *   - Take an Estate Tile (actTakeEstateTile, step 3): take 1 tile from the
+ *     shared Upgrade Offer into the player's 3x3 Production Area, into an empty
+ *     cell OR replacing an existing tile there (the replaced tile is discarded).
+ *     The cost is by offer slot (free / 1 Coin / 1 Wine — see
+ *     estateOfferCost, mirroring EstateTiles::offerCost). Single use (the
+ *     `tileTaken` gate). The choice is a full-screen popup
+ *     (openTakeEstateTilePopup): the 5 offer tiles (with their slot cost) plus
+ *     the player's 3x3 grid (9 clickable cells), then a confirm that sends
+ *     {tileIdStr, col, row}.
  *
  * The two completions from the base are mutually exclusive (rulebook p.7:
  * forfeit OR take sub-actions, not both):
@@ -1399,8 +1416,8 @@ class TradeAction extends ActionStateBase {
  * notification.
  *
  * Front-end args (UpgradeAction::getArgs / the "upgradeChanged" notification): the
- * shared action args (actionId / playerId / power / subactionTaken) plus the two
- * button gates `influenceGained` / `wine`.
+ * shared action args (actionId / playerId / power / subactionTaken) plus the three
+ * button gates `influenceGained` / `wine` / `tileTaken`.
  */
 class UpgradeAction extends ActionStateBase {
     /**
@@ -1408,13 +1425,25 @@ class UpgradeAction extends ActionStateBase {
      * "upgradeChanged" notification): `power` (the "Gain N Influence" amount),
      * `influenceGained` (hide "Gain N Influence" once used — single use, like
      * Trade's `gained`), `wine` (gate "Spend Wine for Influence", ≥ 1 — it is
-     * repeatable, so the button re-checks after each spend). Kept on the instance
-     * so the status-bar buttons re-render (via "upgradeChanged") without a state
+     * repeatable, so the button re-checks after each spend), `tileTaken` (hide
+     * "Take an Estate Tile" once used — single use). Kept on the instance so the
+     * status-bar buttons re-render (via "upgradeChanged") without a state
      * transition.
      *
-     * @type {{power: number|null, influenceGained: boolean, wine: number}}
+     * @type {{power: number|null, influenceGained: boolean, wine: number, tileTaken: boolean}}
      */
-    _gates = { power: null, influenceGained: false, wine: 0 };
+    _gates = { power: null, influenceGained: false, wine: 0, tileTaken: false };
+
+    /**
+     * The open Take-an-Estate-Tile popup (the offer-tile + Production-Area-cell
+     * picker) and its Escape handler (null when no popup is open). One popup at a
+     * time.
+     *
+     * @type {HTMLElement | null}
+     */
+    _popup = null;
+    /** @type {((e: KeyboardEvent) => void) | null} */
+    _popupKeydown = null;
 
     actionLabel() {
         return 'Upgrade';
@@ -1424,7 +1453,7 @@ class UpgradeAction extends ActionStateBase {
      * Store the button gates (from the shared action args) before the base sets
      * the title and calls renderActionButtons (which reads them).
      *
-     * @param {ActionSubStateArgs & {influenceGained: boolean, wine: number}} args
+     * @param {ActionSubStateArgs & {influenceGained: boolean, wine: number, tileTaken: boolean}} args
      * @param {boolean} isCurrentPlayerActive
      */
     onEnteringState(args, isCurrentPlayerActive) {
@@ -1433,11 +1462,24 @@ class UpgradeAction extends ActionStateBase {
     }
 
     /**
+     * Close any open Take-an-Estate-Tile popup when the sub-state is left (Forfeit
+     * / End Action / a zombie advance). BGA clears the status-bar buttons on a
+     * state transition but NOT the body overlay, so it is removed here.
+     *
+     * @param {ActionSubStateArgs} args
+     * @param {boolean} isCurrentPlayerActive
+     */
+    onLeavingState(args, isCurrentPlayerActive) {
+        this.closePopup();
+    }
+
+    /**
      * Render the Upgrade sub-state's controls in the top status bar, gated by the
      * button gates (see _gates). Shown only to the active player. Order: the
-     * optional sub-actions first (Gain Influence / Spend Wine), then the single
-     * completion — Forfeit or End Action, mutually exclusive (the `_subactionTaken`
-     * gate): Forfeit while no sub-action has been taken, End Action once one has.
+     * optional sub-actions first (Gain Influence / Spend Wine / Take an Estate
+     * Tile), then the single completion — Forfeit or End Action, mutually
+     * exclusive (the `_subactionTaken` gate): Forfeit while no sub-action has been
+     * taken, End Action once one has.
      *
      * @param {boolean} isCurrentPlayerActive
      */
@@ -1470,7 +1512,19 @@ class UpgradeAction extends ActionStateBase {
             );
         }
 
-        // 3/4. The completion is mutually exclusive (rulebook p.7: forfeit OR take
+        // 3. Take an Estate Tile (step 3, once per Upgrade action — the `tileTaken`
+        //    gate hides it once used): take 1 tile from the shared Upgrade Offer
+        //    into the player's 3x3 Production Area, into an empty cell OR replacing
+        //    an existing tile there (the replaced tile is discarded). Opens the
+        //    picker popup.
+        if (!this._gates.tileTaken) {
+            this.bga.statusBar.addActionButton(
+                _('Take an Estate Tile'),
+                () => this.onTakeEstateTile()
+            );
+        }
+
+        // 4/5. The completion is mutually exclusive (rulebook p.7: forfeit OR take
         //       sub-actions, not both): Forfeit is shown only while no sub-action
         //       has been taken, End Action only once one has.
         if (!this._subactionTaken) {
@@ -1506,23 +1560,309 @@ class UpgradeAction extends ActionStateBase {
         this.bga.actions.performAction('actSpendWineForInfluence', {}).then(() => {});
     }
 
+    /**
+     * Take an Estate Tile (actTakeEstateTile, step 3, once per Upgrade action):
+     * open the picker popup (openTakeEstateTilePopup) — the player picks 1 tile
+     * from the shared Upgrade Offer and 1 cell of their 3x3 Production Area (empty
+     * OR an occupied cell to replace), then confirms.
+     */
+    onTakeEstateTile() {
+        this.openTakeEstateTilePopup();
+    }
+
     // (Forfeit / End Action are inherited from ActionStateBase: onForfeit /
     //  onEndAction. The completion is chosen in renderActionButtons via the
     //  _subactionTaken gate.)
+
+    // ---- The take-tile cost (rulebook p.8 step 3) — mirrors EstateTiles ------
+
+    /**
+     * The cost of taking an Estate Tile from offer slot `slot` of broad type
+     * `broadType` (rulebook p.8 step 3): the special tile (broad type "special")
+     * costs 1 Wine; the two rightmost basic offer slots (locationArg 2, 3) each
+     * cost 1 Coin; the remaining basic slots (0, 1) are free. Mirrors
+     * EstateTiles::offerCost (the single source of truth on the backend) so the
+     * front-end cost label cannot diverge from the cost the backend charges.
+     *
+     * @param {string} broadType "basic" | "special"
+     * @param {number} slot the offer slot (locationArg: 0-3 basic, 0 special)
+     * @returns {{kind: string, amount: number}} the cost — `kind` is "free" /
+     *   "coin" / "wine" and `amount` the number of that resource (0 for free, 1
+     *   for a Coin or a Wine)
+     */
+    static estateOfferCost(broadType, slot) {
+        if (broadType === 'special') {
+            return { kind: 'wine', amount: 1 };
+        }
+        // Basic: the two rightmost slots (2, 3) cost a Coin; the rest are free.
+        if (slot >= 2) {
+            return { kind: 'coin', amount: 1 };
+        }
+        return { kind: 'free', amount: 0 };
+    }
+
+    /**
+     * The human-readable take-tile cost for a popup label (e.g. "free", "1 Coin",
+     * "1 Wine"). A plain string (the numbers are variables, so they are
+     * interpolated rather than passed through a _() template).
+     *
+     * @param {{kind: string, amount: number}} cost
+     * @returns {string}
+     */
+    static estateOfferCostLabel(cost) {
+        if (cost.kind === 'free' || cost.amount <= 0) {
+            return 'free';
+        }
+        const noun = cost.kind === 'wine' ? 'Wine' : 'Coin';
+        return cost.amount === 1 ? `1 ${noun}` : `${cost.amount} ${noun}s`;
+    }
+
+    // ---- The take-tile popup (actTakeEstateTile, step 3) ------------------
+
+    /**
+     * Build the full-screen Take-an-Estate-Tile popup scaffolding (reusing the
+     * hand-reveal popup's styling, exactly like RecruitAction._buildRecruitPopup):
+     * a backdrop (click to close), a panel with a title and a close button. The
+     * caller appends its content (and a confirm footer) to the returned panel.
+     * Wires the close-on-backdrop / close-on-Escape behaviour and tracks the
+     * overlay on the instance so closePopup() can remove it. Any already-open
+     * Upgrade overlay or hand-reveal popup is closed first (one overlay at a
+     * time, so they never stack).
+     *
+     * @param {string} title the popup's title
+     * @returns {HTMLElement} the panel element (append content to it)
+     */
+    _buildUpgradePopup(title) {
+        this.closePopup();
+        // Also close the hand-reveal popup if open, so the two body overlays
+        // never stack.
+        this.game.closeFollowerHandPopup();
+
+        const popup = document.createElement('div');
+        popup.className = 'nr-follower-hand-popup';
+
+        // The backdrop (clicking it closes the popup).
+        const backdrop = document.createElement('div');
+        backdrop.className = 'nr-follower-hand-popup-backdrop';
+        backdrop.addEventListener('click', () => this.closePopup());
+        popup.appendChild(backdrop);
+
+        const panel = document.createElement('div');
+        panel.className = 'nr-follower-hand-popup-panel';
+
+        const header = document.createElement('div');
+        header.className = 'nr-follower-hand-popup-header';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'nr-follower-hand-popup-title';
+        titleEl.textContent = title;
+        header.appendChild(titleEl);
+        const close = document.createElement('button');
+        close.className = 'nr-follower-hand-popup-close';
+        close.type = 'button';
+        close.textContent = '×';
+        close.title = _('Close');
+        close.addEventListener('click', () => this.closePopup());
+        header.appendChild(close);
+        panel.appendChild(header);
+
+        popup.appendChild(panel);
+        document.body.appendChild(popup);
+
+        // Escape closes the popup (only while it is open); keep the handler so
+        // closePopup() can remove it.
+        const onKeydown = (e) => {
+            if (e.key === 'Escape') {
+                this.closePopup();
+            }
+        };
+        document.addEventListener('keydown', onKeydown);
+        this._popup = popup;
+        this._popupKeydown = onKeydown;
+
+        return panel;
+    }
+
+    /**
+     * Close the open Take-an-Estate-Tile popup if any, removing the overlay and
+     * its Escape listener. Idempotent.
+     */
+    closePopup() {
+        if (this._popup) {
+            this._popup.remove();
+            this._popup = null;
+        }
+        if (this._popupKeydown) {
+            document.removeEventListener('keydown', this._popupKeydown);
+            this._popupKeydown = null;
+        }
+    }
+
+    /**
+     * Open the Take-an-Estate-Tile popup (actTakeEstateTile, rulebook p.8 step 3):
+     * pick 1 tile from the shared Upgrade Offer (gamedatas.estateTileOffer, the 5
+     * face-up offer tiles, 4 basic + 1 special, each with its slot cost) and 1 cell
+     * of the acting player's 3x3 Production Area (gamedatas.estateGrids[me]) — an
+     * empty cell (place the tile) OR an occupied cell (replace the tile there,
+     * which is discarded from the game). The two selections are independent; the
+     * confirm button is disabled until BOTH are chosen, then it sends
+     * actTakeEstateTile({ tileIdStr, col, row }) with the chosen tile's DOM id and
+     * the chosen cell's col/row. On success the "estateGridChanged" (the placed
+     * tile / the cell left empty), "estateOfferChanged" (the taken tile is gone
+     * from the offer, the supply refilled) and "upgradeChanged" (the `tileTaken`
+     * gate hides "Take an Estate Tile", the Forfeit / End-Action switch flips)
+     * notifications re-render the board, the offer and the buttons. Closes
+     * (cancels) on the backdrop, the close button, or Escape.
+     */
+    openTakeEstateTilePopup() {
+        const meId = Number((this.game.gamedatas && this.game.gamedatas.me) || 0);
+        const { basic, special } = this.game.estateOfferTiles();
+        const offer = [...basic, ...special];
+        const grid = (this.game.gamedatas && this.game.gamedatas.estateGrids
+            && this.game.gamedatas.estateGrids[meId]) || [];
+        if (offer.length === 0 || grid.length === 0) {
+            // No offer tiles or no grid (a stale gate); nothing to pick.
+            return;
+        }
+
+        const panel = this._buildUpgradePopup(_('Take an Estate Tile'));
+
+        // The running selection line (the chosen tile's name + the chosen cell's
+        // col/row label + the slot cost).
+        const info = document.createElement('div');
+        info.className = 'nr-upgrade-popup-info';
+        panel.appendChild(info);
+
+        // The selectable offer tiles (each with its slot cost shown as a label).
+        const offerEl = document.createElement('div');
+        offerEl.className = 'nr-upgrade-popup-offer';
+        panel.appendChild(offerEl);
+
+        // The acting player's 3x3 Production Area grid (clickable cells).
+        const gridWrap = document.createElement('div');
+        gridWrap.className = 'nr-upgrade-popup-grid-wrap';
+        const gridTitle = document.createElement('div');
+        gridTitle.className = 'nr-upgrade-popup-grid-title';
+        gridTitle.textContent = _('Your Production Area — pick a cell (empty to place, occupied to replace)');
+        gridWrap.appendChild(gridTitle);
+        const gridEl = document.createElement('div');
+        gridEl.className = 'nr-upgrade-popup-grid';
+        gridWrap.appendChild(gridEl);
+        panel.appendChild(gridWrap);
+
+        // The confirm footer (enabled while both a tile and a cell are chosen).
+        const footer = document.createElement('div');
+        footer.className = 'nr-trade-popup-footer';
+        const confirm = document.createElement('button');
+        confirm.className = 'nr-trade-popup-confirm';
+        confirm.type = 'button';
+        confirm.textContent = _('Take the Estate Tile');
+        footer.appendChild(confirm);
+        panel.appendChild(footer);
+
+        // The two independent selections + their rendered elements (parallel
+        // arrays, indexed by position in `offer` / `grid`).
+        let selectedTile = null;
+        let selectedCell = null;
+        const offerEls = [];
+        const gridEls = [];
+
+        // Re-sync the running line, the visual selection (the highlight rings) and
+        // the confirm button's enabled state after every toggle.
+        const refresh = () => {
+            const tileName = selectedTile ? selectedTile.name : '—';
+            const cellLabel = selectedCell ? selectedCell.label : '—';
+            let costLabel = '—';
+            if (selectedTile) {
+                const cost = UpgradeAction.estateOfferCost(
+                    selectedTile.broadType,
+                    Number(selectedTile.locationArg)
+                );
+                costLabel = UpgradeAction.estateOfferCostLabel(cost);
+            }
+            info.textContent = selectedTile && selectedCell
+                ? `Take "${tileName}" (${costLabel}) into cell ${cellLabel}`
+                : 'Pick an offer tile and a Production Area cell';
+            // The confirm is enabled only when both are chosen.
+            confirm.disabled = !(selectedTile && selectedCell);
+            // The visual selection (a highlight ring on each chosen element).
+            offerEls.forEach((el) => el.classList.remove('nr-trade-selected'));
+            gridEls.forEach((el) => el.classList.remove('nr-estate-grid-cell-selected'));
+            if (selectedTile) {
+                const i = offer.indexOf(selectedTile);
+                if (i >= 0 && offerEls[i]) {
+                    offerEls[i].classList.add('nr-trade-selected');
+                }
+            }
+            if (selectedCell) {
+                const j = grid.indexOf(selectedCell);
+                if (j >= 0 && gridEls[j]) {
+                    gridEls[j].classList.add('nr-estate-grid-cell-selected');
+                }
+            }
+        };
+
+        // Confirm: send the chosen tile (its DOM id / tile_id_str) + cell (col /
+        // row). On success the "estateGridChanged" / "estateOfferChanged" /
+        // "upgradeChanged" notifications re-render the board, the offer and the
+        // buttons.
+        confirm.addEventListener('click', () => {
+            if (confirm.disabled || !selectedTile || !selectedCell) {
+                return;
+            }
+            const args = {
+                tileIdStr: selectedTile.id,
+                col: Number(selectedCell.col),
+                row: Number(selectedCell.row),
+            };
+            this.closePopup();
+            this.bga.actions.performAction('actTakeEstateTile', args);
+        });
+
+        // The offer tiles (click to select; each shows its slot cost as a badge).
+        offer.forEach((tile, i) => {
+            const el = this.game.createEstateTile(tile, 'nr-estate-offer-tile nr-trade-selectable');
+            // The slot cost (free / 1 Coin / 1 Wine) shown on the tile.
+            const cost = UpgradeAction.estateOfferCost(tile.broadType, Number(tile.locationArg));
+            const costBadge = document.createElement('span');
+            costBadge.className = 'nr-upgrade-offer-cost';
+            costBadge.textContent = UpgradeAction.estateOfferCostLabel(cost);
+            el.appendChild(costBadge);
+            el.addEventListener('click', () => {
+                selectedTile = tile;
+                refresh();
+            });
+            offerEls[i] = el;
+            offerEl.appendChild(el);
+        });
+
+        // The 3x3 grid cells (click to select: empty = place, occupied = replace).
+        grid.forEach((cell, j) => {
+            const el = this.game.createEstateGridCell(cell);
+            el.addEventListener('click', () => {
+                selectedCell = cell;
+                refresh();
+            });
+            gridEls[j] = el;
+            gridEl.appendChild(el);
+        });
+
+        refresh();
+    }
 
     /**
      * The Upgrade sub-state's button gates from an args object (getArgs / the
      * "upgradeChanged" notification). Shared by onEnteringState and
      * notif_upgradeChanged.
      *
-     * @param {{power: number|null, influenceGained: boolean, wine: number}} args
-     * @returns {{power: number|null, influenceGained: boolean, wine: number}}
+     * @param {{power: number|null, influenceGained: boolean, wine: number, tileTaken: boolean}} args
+     * @returns {{power: number|null, influenceGained: boolean, wine: number, tileTaken: boolean}}
      */
     _gatesFromArgs(args) {
         return {
             power: args.power == null ? null : Number(args.power),
             influenceGained: !!args.influenceGained,
             wine: Number(args.wine) || 0,
+            tileTaken: !!args.tileTaken,
         };
     }
 }
@@ -2759,9 +3099,10 @@ export class Game {
         // H, bottom-right): the 5 face-up offer tiles (4 basic in the upper row,
         // 1 special in the lower row) and the 2 face-down supply stacks (19 basic
         // + 6 special) with a count badge each. A persistent board layer, like the
-        // Follower Offer and the action tiles. The Upgrade action (a later step)
-        // takes from the offer and refills from the matching stack; the offer /
-        // stacks are then re-rendered by a notification (a later step).
+        // Follower Offer and the action tiles. The Upgrade action's "Take an
+        // Estate Tile" sub-action takes from the offer and refills from the
+        // matching stack; the offer / stacks are then re-rendered by the
+        // "estateOfferChanged" notification (notif_estateOfferChanged).
         this.setupEstateTilesOffer();
 
         // Set up the Hippodrome (the chariot-race area, above the Follower area):
@@ -3249,7 +3590,9 @@ export class Game {
      * Follower area (the private "hand" card back + the public Follower row, see
      * renderFollowerArea), then the coloured player-board art, with the player's
      * current resources (goods, influence, artisans, coins, achievements)
-     * overlaid on the board's printed slots. The Follower area sits ABOVE the
+     * overlaid on the board's printed slots, and the player's 3x3 Estate grid (the Production Area,
+      * renderEstateGrid, from gamedatas.estateGrids) overlaid on the board's
+      * right side. The Follower area sits ABOVE the
      * board art (a child of this board, between the name and the art), so it
      * reads as the player's active Follower line (rulebook p.9). The colour ->
      * image name is resolved here (the single source of truth for which art shows
@@ -3286,6 +3629,10 @@ export class Game {
         // Overlay the player's current resources on the board's printed slots
         // (goods tracker, influence track, artisan pool).
         this.renderPlayerResources(art, player);
+
+        // Overlay the player's 3x3 Estate grid (the Production Area) on the
+        // board's right side (renderEstateGrid, from gamedatas.estateGrids).
+        this.renderEstateGrid(art, playerId);
 
         return board;
     }
@@ -3597,6 +3944,28 @@ export class Game {
     static ESTATE_SPECIAL_OFFER_X = 72.4;
     /** Centre X of the special supply stack (lower row, right), % of the board. */
     static ESTATE_SPECIAL_STACK_X = 77.9;
+
+    // ---- Estate grid (the 3x3 Production Area on each player's board) --------
+    //
+    // The 3x3 grid (PlayerBoard::ESTATE_GRID_SIDE = 3) sits in the RIGHT portion
+    // of the player-board art (img/<colour>-player-board.jpg, 3025x1607, ~1.88:1
+    // wide), to the right of the resource trackers (goods / influence / coins /
+    // artisans / achievements / building blocks / patricians / legionnaires, which
+    // occupy the left ~51%). It is a fixed part of the printed board, so its
+    // position is a constant here (like the offer slots on the main board), NOT
+    // sent by the backend (getEstateGrid sends only the cell indices + labels +
+    // the tile occupying each cell). The container is a square 3x3 CSS grid
+    // (.nr-estate-grid in the CSS: aspect-ratio 1, grid-template repeat(3,1fr));
+    // these constants set its left/top/width in % of the board art (the height
+    // follows from the square aspect-ratio). Measured on the art; tune visually.
+    /** Left edge of the estate grid, % of the player-board art width. */
+    static ESTATE_GRID_LEFT = 56.0;
+    /** Top edge of the estate grid, % of the player-board art height. */
+    static ESTATE_GRID_TOP = 9.0;
+    /** Width of the estate grid (the square container), % of the art width. */
+    static ESTATE_GRID_WIDTH = 37.0;
+    /** Side of the square estate grid (3 columns x 3 rows = 9 cells). */
+    static ESTATE_GRID_SIDE = 3;
 
     /**
      * Build the Follower area for one player: the private "hand" card back at
@@ -3919,10 +4288,12 @@ export class Game {
     //     BASIC_STACK_X * ESTATE_UPPER_ROW_Y); the special stack is the lower row
     //     right (ESTATE_SPECIAL_STACK_X * ESTATE_LOWER_ROW_Y).
     //
-    // The Upgrade action (a later step) takes an offer tile, slides the basic
-    // offer left, and refills from the matching stack; the offer + stacks are then
-    // re-rendered by a notification (a later step), like the Follower Offer after
-    // a Recruit. For now these board tiles/stacks are display-only.
+    // The Upgrade action's "Take an Estate Tile" sub-action takes an offer tile,
+    // slides the basic offer left, and refills from the matching stack (the
+    // backend); the offer + stacks are then re-rendered by the
+    // "estateOfferChanged" notification (notif_estateOfferChanged), like the
+    // Follower Offer after a Recruit. These board tiles/stacks are display-only
+    // (the tile is chosen in the Take-an-Estate-Tile popup, not by clicking them).
 
     /**
      * The 5 face-up offer tiles (gamedatas.estateTileOffer, location = "offer"),
@@ -3980,8 +4351,9 @@ export class Game {
      * setup re-run (or a later "estateOfferChanged" notification) does not leave a
      * stale tile behind.
      *
-     * These board offer tiles are display-only: the Upgrade action (a later step)
-     * takes from the offer, not by clicking them.
+     * These board offer tiles are display-only: the Upgrade action's "Take an
+     * Estate Tile" sub-action takes from the offer via its popup, not by clicking
+     * them here.
      */
     renderEstateOffer() {
         const board = document.getElementById('nr-board');
@@ -4034,8 +4406,9 @@ export class Game {
      * count badge. The basic stack is the upper row far right (ESTATE_BASIC_STACK_
      * X * ESTATE_UPPER_ROW_Y); the special stack is the lower row right (ESTATE_
      * SPECIAL_STACK_X * ESTATE_LOWER_ROW_Y). A display-only face-down pile (like
-     * the Follower deck / the chariot stack); the Upgrade action (a later step)
-     * draws from it. Idempotent: any previously rendered stacks are removed first
+     * the Follower deck / the chariot stack); the Upgrade action's "Take an
+     * Estate Tile" sub-action draws from it. Idempotent: any previously rendered
+     * stacks are removed first
      * (the token AND its count badge — the badge is a child of the token, so
      * removing the token removes it too).
      */
@@ -4124,6 +4497,131 @@ export class Game {
         name.textContent = tile.name;
         el.appendChild(name);
 
+        return el;
+    }
+
+    /**
+     * Overlay a player's 3x3 Estate grid (the Production Area) on the right side of
+     * the board art (img/<colour>-player-board.jpg). The grid columns are labelled
+     * stone/wood/wheat and the rows coin/wine/horse (PlayerBoard: the columns are
+     * the raw materials, the rows the goods they produce); each cell is the
+     * intersection (createEstateGridCell), showing a placed tile's FACE (its
+     * sprite, like the shared Upgrade Offer tiles) when occupied, or a faint
+     * col/row label when empty. The cell data (col / row / labels / the occupying
+     * tile + its sprite fields) comes from the backend (gamedatas.estateGrids,
+     * Game::getEstateGrid); the grid's position is a fixed part of the printed
+     * board, so it is a constant here (ESTATE_GRID_*), NOT sent by the backend.
+     * Idempotent: any previously rendered grid for this art is removed first, so a
+     * setup re-run (or a later "estateGridChanged" notification, which re-runs this
+     * in place) does not leave a stale grid behind.
+     *
+     * @param {HTMLElement} art the .nr-player-board-art element (positioned
+     *   relative, so the container's percentages are relative to the board image)
+     * @param {number} playerId the player whose grid to render
+     * @returns {void}
+     */
+    renderEstateGrid(art, playerId) {
+        // Idempotent: clear any previously rendered grid for this art first.
+        art.querySelectorAll('.nr-estate-grid').forEach((el) => el.remove());
+
+        const cells = (this.gamedatas && this.gamedatas.estateGrids
+            && this.gamedatas.estateGrids[playerId]) || [];
+        if (cells.length === 0) {
+            // No grid data (a stale gamedatas); skip (the board art still shows its
+            // printed Production Area, just without the live overlay).
+            return;
+        }
+
+        art.appendChild(this.createEstateGrid(cells));
+    }
+
+    /**
+     * Build the 3x3 Production Area grid container for a player (a square CSS grid
+     * of 9 cells, .nr-estate-grid), positioned on the board art's right side at the
+     * fixed ESTATE_GRID_* constants (left / top / width, the height following from
+     * the square aspect-ratio set in the CSS). Each cell (createEstateGridCell)
+     * carries its col/row and, when occupied, the placed tile's face. Used by
+     * renderEstateGrid (the board overlay); the Take-an-Estate-Tile popup builds
+     * its own grid from the same cells but in a normal-flow .nr-upgrade-popup-grid
+     * (no absolute positioning).
+     *
+     * @param {EstateGridCell[]} cells the 9 cells (gamedatas.estateGrids[playerId])
+     * @returns {HTMLElement} the .nr-estate-grid container
+     */
+    createEstateGrid(cells) {
+        const grid = document.createElement('div');
+        grid.className = 'nr-estate-grid';
+        // Fixed position on the board art (a constant, like the offer slots): the
+        // left / top / width in % of the art; the height follows from the square
+        // aspect-ratio in the CSS (.nr-estate-grid: aspect-ratio 1).
+        grid.style.left = `${Game.ESTATE_GRID_LEFT}%`;
+        grid.style.top = `${Game.ESTATE_GRID_TOP}%`;
+        grid.style.width = `${Game.ESTATE_GRID_WIDTH}%`;
+
+        cells.forEach((cell) => {
+            grid.appendChild(this.createEstateGridCell(cell));
+        });
+        return grid;
+    }
+
+    /**
+     * Build one cell of a player's 3x3 Production Area grid (a .nr-estate-grid-
+     * cell, with its col / row as data-col / data-row). An OCCUPIED cell shows the
+     * placed tile's FACE (the same sprite rendering as the shared Upgrade Offer
+     * tiles — createEstateTile, from the cell's sprite fields broadType / kind /
+     * singleUse / bgPosX / bgPosY that the backend enriches onto known tiles), OR,
+     * for an unknown tile id (a placeholder not in the EstateTiles catalog, e.g. a
+     * test's fake id), only the tile NAME (no sprite — the backend sent no
+     * broadType). An EMPTY cell shows a faint col/row label so the grid's
+     * structure reads (which raw material / which good each cell is). Shared by the
+     * board overlay (renderEstateGrid via createEstateGrid) and the
+     * Take-an-Estate-Tile popup (which adds a click handler + a selection ring on
+     * top of the returned cell element).
+     *
+     * @param {EstateGridCell} cell
+     * @returns {HTMLElement} the .nr-estate-grid-cell element
+     */
+    createEstateGridCell(cell) {
+        const occupied = !!cell.occupied;
+        const el = document.createElement('div');
+        el.className = occupied
+            ? 'nr-estate-grid-cell nr-estate-grid-cell-occupied'
+            : 'nr-estate-grid-cell nr-estate-grid-cell-empty';
+        el.dataset.col = String(Number(cell.col));
+        el.dataset.row = String(Number(cell.row));
+        el.title = cell.label || '';
+
+        if (occupied) {
+            if (cell.broadType) {
+                // A known tile: draw its face exactly like the offer tiles, by
+                // mapping the cell's sprite fields onto the offer-tile shape
+                // (createEstateTile reads id / name / broadType / kind / singleUse /
+                // bgPosX / bgPosY).
+                const face = this.createEstateTile({
+                    id: cell.tile_id_str,
+                    name: cell.tile_name,
+                    broadType: cell.broadType,
+                    kind: cell.kind,
+                    singleUse: cell.singleUse,
+                    bgPosX: cell.bgPosX,
+                    bgPosY: cell.bgPosY,
+                }, 'nr-estate-grid-tile');
+                el.appendChild(face);
+            } else {
+                // An unknown id (not in the catalog): show only the name (no sprite
+                // — the backend sent no broadType for it).
+                const name = document.createElement('span');
+                name.className = 'nr-estate-grid-tile-name';
+                name.textContent = cell.tile_name || '';
+                el.appendChild(name);
+            }
+        } else {
+            // An empty cell: a faint col/row label (e.g. "stone / coin").
+            const label = document.createElement('span');
+            label.className = 'nr-estate-grid-cell-label';
+            label.textContent = cell.label || '';
+            el.appendChild(label);
+        }
         return el;
     }
 
@@ -4950,15 +5448,16 @@ export class Game {
      * wine) STAYS in the Upgrade sub-state (no state transition), so the framework
      * does NOT re-run onEnteringState; the status-bar buttons must be re-rendered
      * here with the fresh gates the backend re-sends (power / influenceGained /
-     * wine, plus subactionTaken) — so a used "Gain N Influence" vanishes,
+     * wine / tileTaken, plus subactionTaken) — so a used "Gain N Influence" vanishes,
      * "Spend Wine for Influence" re-checks its `wine` gate (vanishing once Wine is
-     * exhausted), and the Forfeit / End-Action switch flips (Forfeit closes, End
+     * exhausted), "Take an Estate Tile" vanishes once `tileTaken`, and the
+     * Forfeit / End-Action switch flips (Forfeit closes, End
      * Action opens, the moment the first sub-action is taken). The player board
      * (the gained Influence and any overflow Coins, the spent Wine) is redrawn
      * separately by the "resourcesChanged" notification (the same payload the
      * backend sends alongside this one).
      *
-     * @param {{playerId: number, power: number|null, influenceGained: boolean, wine: number, subactionTaken: boolean}} args
+     * @param {{playerId: number, power: number|null, influenceGained: boolean, wine: number, tileTaken: boolean, subactionTaken: boolean}} args
      */
     async notif_upgradeChanged(args) {
         // The buttons are shown only to the acting player (the one whose Upgrade
@@ -4969,6 +5468,60 @@ export class Game {
         this.upgradeAction._subactionTaken = !!args.subactionTaken;
         this.upgradeAction._gates = this.upgradeAction._gatesFromArgs(args);
         this.upgradeAction.renderActionButtons(isActive);
+    }
+
+    /**
+     * Handle the "estateGridChanged" notification (actTakeEstateTile only): an
+     * Upgrade take placed (or replaced) a tile on the acting player's 3x3
+     * Production Area. The backend sends the fresh 9-cell grid (getEstateGrid, an
+     * enriched cell per slot — a placed tile carries its sprite fields so the face
+     * renders), so the front end replaces gamedatas.estateGrids[playerId] and
+     * redraws that player's grid in place (renderEstateGrid, idempotent — it
+     * clears the old grid first). The board is drawn once in setup() and BGA does
+     * NOT re-run it on an in-state action, so the live change must be pushed. The
+     * taken tile's removal from the offer + the supply refill are pushed
+     * separately by the "estateOfferChanged" notification; the status-bar buttons
+     * by "upgradeChanged".
+     *
+     * @param {{playerId: number, grid: EstateGridCell[]}} args
+     */
+    async notif_estateGridChanged(args) {
+        const playerId = Number(args.playerId);
+        if (!Array.isArray(args.grid) || args.grid.length === 0) {
+            return;
+        }
+        // Replace the acting player's grid wholesale (the backend re-sends the full
+        // 9 cells, enriched), then redraw that player's grid in place.
+        this.gamedatas.estateGrids = this.gamedatas.estateGrids || {};
+        this.gamedatas.estateGrids[playerId] = args.grid;
+        const board = document.getElementById(`player-board-${playerId}`);
+        const art = board && board.querySelector('.nr-player-board-art');
+        if (art) {
+            this.renderEstateGrid(art, playerId);
+        }
+    }
+
+    /**
+     * Handle the "estateOfferChanged" notification (actTakeEstateTile only, via
+     * Game::notifyEstateOfferChanged): a taken tile left the shared Upgrade Offer
+     * and the face-down supply refilled it, so the backend re-sends the fresh
+     * offer + supply state (getEstateTileOfferState). The front end replaces
+     * gamedatas.estateTileOffer and re-renders the 5 offer tiles + the 2 supply
+     * stacks (setupEstateTilesOffer, idempotent — it clears the old tiles first).
+     * The placed tile on the acting player's board is pushed separately by the
+     * "estateGridChanged" notification; the status-bar buttons by "upgradeChanged".
+     *
+     * @param {{playerId: number, estateTileOffer: EstateTileOfferTile[]}} args
+     */
+    async notif_estateOfferChanged(args) {
+        if (!Array.isArray(args.estateTileOffer)) {
+            return;
+        }
+        // Replace the offer + supply wholesale, then re-render the 5 offer tiles +
+        // the 2 supply stacks (the board is not redrawn by BGA on an in-state
+        // action).
+        this.gamedatas.estateTileOffer = args.estateTileOffer;
+        this.setupEstateTilesOffer();
     }
 
     /**
