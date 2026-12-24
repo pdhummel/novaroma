@@ -16,13 +16,16 @@
  * A player board has four sections:
  *   1. the resource goods tracker (5 goods, each 0-5);
  *   2. the influence tracker (0-8, with the over-8 -> 1 coin each rule);
- *   3. the artisan pool (up to 3 Artisans);
+ *   3. the Available Artisan Area (any number during the round; the cap of 3 is
+ *      a Cleanup concern);
  *   4. the 3x3 Estate Tile grid (the Production Area), whose columns and rows
  *      are labelled by resources.
  *
  * This class owns the constants and the pure helpers for those sections: the
  * goods list and caps, the influence cap (with the overflow-to-coins split),
- * the Artisan cap, and the Estate grid geometry and labels. Game.php reads and
+ * the Artisan cap (a Cleanup concern — the Available Artisan Area holds any
+ * number during the round), and the Estate grid geometry and labels. Game.php
+ * reads and
  * writes these through the database; the front end renders the board from the
  * data the backend sends, so the rendered board can never diverge from this
  * model — mirroring ForumArea for the Forum Area.
@@ -69,10 +72,17 @@ class PlayerBoard
     public const INFLUENCE_MAX = 8;
 
     // -------------------------------------------------------------------------
-    // Section 3: artisan pool.
+    // Section 3: the Available Artisan Area (the cap of 3 is a Cleanup concern).
     // -------------------------------------------------------------------------
 
-    /** At most 3 Artisans may be kept in the pool (Cleanup returns the rest). */
+    /**
+     * The Cleanup cap: at most 3 Artisans may be kept (Cleanup returns the rest
+     * to the general supply). The Available Artisan Area holds any number during
+     * the round (rulebook p.13: "you may have any number of Artisans during the
+     * round"), so this cap is NOT enforced in play — see Game::setArtisans /
+     * addArtisans, which floor at 0 but do not cap. This constant (and
+     * clampArtisans) is used only when Cleanup trims the extras.
+     */
     public const ARTISAN_MAX = 3;
 
     // -------------------------------------------------------------------------
@@ -165,16 +175,19 @@ class PlayerBoard
     }
 
     // -------------------------------------------------------------------------
-    // Section 3 helpers: Artisan pool.
+    // Section 3 helpers: the Available Artisan Area (the Cleanup cap).
     // -------------------------------------------------------------------------
 
     /**
-     * Clamp an Artisan-pool count to 0..ARTISAN_MAX. A negative value is floored
-     * at 0; a value over the cap is reduced to ARTISAN_MAX (the excess is
-     * returned to the supply in Cleanup).
+     * Trim an Artisan count to the Cleanup cap 0..ARTISAN_MAX: a negative value
+     * is floored at 0; a value over the cap is reduced to ARTISAN_MAX (the excess
+     * is returned to the general supply in Cleanup). This is the Cleanup-only
+     * trim — the Available Artisan Area holds any number during the round
+     * (rulebook p.13), so Game's in-play mutators (setArtisans / addArtisans)
+     * floor at 0 but do NOT call this.
      *
      * @param int $value the requested count (may be out of range)
-     * @return int the count that fits in the pool (0..ARTISAN_MAX)
+     * @return int the count that fits in the kept pool (0..ARTISAN_MAX)
      */
     public static function clampArtisans(int $value): int
     {
