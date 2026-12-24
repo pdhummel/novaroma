@@ -2303,25 +2303,54 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
-     * The 3x3 Estate grid for a player: the 9 cells (PlayerBoard::gridCells
-     * order, row-major), each carrying its indices and resource labels plus the
-     * tile occupying it (null for an empty cell). An OCCUPIED cell is also
-     * enriched with the tile's sprite fields (broadType / kind / singleUse /
-     * bgPosX / bgPosY, from estateGridCellSprite — the EstateTiles catalog, the
-     * single source of truth for a tile's art) so the front end can draw the
-     * placed tile's FACE (its sprite cell + sheet) exactly like the shared
-     * Upgrade Offer tiles. An unknown tile_id_str (e.g. a test placeholder not in
-     * the catalog) yields a cell with just the base fields (the sprite fields are
-     * optional; the front end then shows only the tile name).
+     * The Production Area cell keys (PlayerBoard::cellKey) that hold an Artisan
+     * for a player, read from the `estate_artisan` table (the source of truth for
+     * the occupancy rule and the "+1 extra" bonus — see
+     * countEstateArtisansInLine / isEstateArtisanCellOccupied). Returned as an
+     * associative array keyed by cellKey so a caller tests an occupancy with
+     * `isset($keys[PlayerBoard::cellKey($col, $row)])`. A player with no placed
+     * Artisans gets an empty array.
      *
-     * The SELECT that loads the cells is unchanged (only the returned array is
-     * enriched), so the grid's SQL contract and its tests are untouched.
+     * @param int $playerId
+     * @return array<int, true> cellKey => true for each cell holding an Artisan
+     */
+    private function artisanCellKeys(int $playerId): array
+    {
+        $rows = $this->getCollectionFromDb(
+            "SELECT `grid_x`, `grid_y` FROM `estate_artisan` " .
+            "WHERE `player_id` = " . (int) $playerId
+        );
+        $keys = [];
+        foreach ($rows as $row) {
+            $keys[PlayerBoard::cellKey((int) $row['grid_x'], (int) $row['grid_y'])] = true;
+        }
+        return $keys;
+    }
+
+    /**
+     * The 3x3 Estate grid for a player: the 9 cells (PlayerBoard::gridCells
+     * order, row-major), each carrying its indices and resource labels, the
+     * Estate Tile occupying it (null for an empty cell — the `occupied` flag) and
+     * whether it holds a placed Artisan (the `artisan` flag, from the
+     * `estate_artisan` table — the two layers are independent: an Artisan may sit
+     * in a cell that holds no tile, and a tile may sit in a cell that holds no
+     * Artisan). An OCCUPIED cell is also enriched with the tile's sprite fields
+     * (broadType / kind / singleUse / bgPosX / bgPosY, from estateGridCellSprite —
+     * the EstateTiles catalog, the single source of truth for a tile's art) so the
+     * front end can draw the placed tile's FACE (its sprite cell + sheet) exactly
+     * like the shared Upgrade Offer tiles. An unknown tile_id_str (e.g. a test
+     * placeholder not in the catalog) yields a cell with just the base fields (the
+     * sprite fields are optional; the front end then shows only the tile name).
+     *
+     * The tile SELECT that loads the cells is unchanged (only the returned array
+     * is enriched with the `artisan` flag and the sprite fields), so the grid's
+     * tile-SQL contract and its tests are untouched.
      *
      * @param int $playerId
      * @return array<int, array{
      *     col: int, row: int, colLabel: string, rowLabel: string, label: string,
      *     tile_id_str: string|null, tile_name: string|null,
-     *     facing: int, occupied: bool,
+     *     facing: int, occupied: bool, artisan: bool,
      *     broadType?: string, kind?: string, singleUse?: bool,
      *     bgPosX?: float, bgPosY?: float}>
      */
@@ -2344,6 +2373,9 @@ class Game extends \Bga\GameFramework\Table
             ];
         }
 
+        // The cells that hold a placed Artisan (a layer independent of the tiles).
+        $artisanKeys = $this->artisanCellKeys($playerId);
+
         $grid = [];
         foreach (PlayerBoard::gridCells() as $cell) {
             $key = PlayerBoard::cellKey($cell['col'], $cell['row']);
@@ -2358,6 +2390,9 @@ class Game extends \Bga\GameFramework\Table
                 'tile_name'   => $tile['tile_name'] ?? null,
                 'facing'      => $tile['facing'] ?? PlayerBoard::FACING_UP,
                 'occupied'    => $tile !== null,
+                // Whether the cell holds a placed Artisan (the Production Area
+                // layer; independent of `occupied`, the tile layer).
+                'artisan'     => isset($artisanKeys[$key]),
             ];
             // An occupied cell carries the tile's sprite (the front end draws the
             // placed tile's face from it); skipped for an unknown id.
@@ -2414,7 +2449,8 @@ class Game extends \Bga\GameFramework\Table
      * the front end always renders a complete board. Each grid has the
      * getEstateGrid shape (an occupied cell is enriched with the tile's sprite
      * fields — broadType / kind / singleUse / bgPosX / bgPosY — from the
-     * EstateTiles catalog, so the front end draws the placed tile's face).
+     * EstateTiles catalog, so the front end draws the placed tile's face; every
+     * cell also carries the `artisan` flag for the independent Artisan layer).
      *
      * @return array<int, array> player_id => grid (getEstateGrid shape)
      */
@@ -2442,10 +2478,28 @@ class Game extends \Bga\GameFramework\Table
             }
         }
 
+        // One query for all placed Artisans, grouped by player (the independent
+        // Artisan layer; a cell may hold an Artisan with or without a tile).
+        $artisanByPlayer = [];
+        $artisanRows = $this->getCollectionFromDb(
+            "SELECT `player_id`, `grid_x`, `grid_y` FROM `estate_artisan` " .
+            "ORDER BY `player_id`"
+        );
+        if (is_array($artisanRows)) {
+            foreach ($artisanRows as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $pid = (int) $row['player_id'];
+                $artisanByPlayer[$pid][PlayerBoard::cellKey((int) $row['grid_x'], (int) $row['grid_y'])] = true;
+            }
+        }
+
         $cells = PlayerBoard::gridCells();
         $state = [];
         foreach ($this->playerIds() as $pid) {
             $tiles = $byPlayer[$pid] ?? [];
+            $artisanKeys = $artisanByPlayer[$pid] ?? [];
             $grid = [];
             foreach ($cells as $cell) {
                 $key = PlayerBoard::cellKey($cell['col'], $cell['row']);
@@ -2460,6 +2514,9 @@ class Game extends \Bga\GameFramework\Table
                     'tile_name'   => $tile['tile_name'] ?? null,
                     'facing'      => $tile['facing'] ?? PlayerBoard::FACING_UP,
                     'occupied'    => $tile !== null,
+                    // Whether the cell holds a placed Artisan (the Production Area
+                    // layer; independent of `occupied`, the tile layer).
+                    'artisan'     => isset($artisanKeys[$key]),
                 ];
                 // An occupied cell carries the tile's sprite (the front end draws
                 // the placed tile's face from it); skipped for an unknown id.
@@ -2474,6 +2531,403 @@ class Game extends \Bga\GameFramework\Table
             $state[$pid] = $grid;
         }
         return $state;
+    }
+
+    // -------------------------------------------------------------------------
+    // The Production Area Artisans (rulebook p.13, the Produce action's
+    // "place an Artisan" sub-action).
+    //
+    // The 3x3 Production Area grid (PlayerBoard) holds Estate Tiles (estate_tile)
+    // and Artisans (this section, estate_artisan) — two independent layers: an
+    // Artisan may sit in a cell that holds NO tile, and a tile may sit in a cell
+    // that holds no Artisan. The `estate_artisan` table records which cells hold
+    // an Artisan (the source of truth for the occupancy rule and the "+1 extra"
+    // bonus); `player_artisans` (the Available Artisan Area) is a separate count.
+    // -------------------------------------------------------------------------
+
+    /**
+     * The Estate Tile occupying a player's grid cell, or null if the cell is
+     * empty. Returns the tile's DOM id and its facing (PlayerBoard::FACING_UP /
+     * FACING_DOWN) so the caller can tell an ACTIVE (face-up) tile — whose reward
+     * is collectable (see collectProduceArtisanRewards) — from a face-down
+     * single-use tile that has already been used.
+     *
+     * @param int $playerId
+     * @param int $col grid column 0-2
+     * @param int $row grid row 0-2
+     * @return array{tile_id_str: string, facing: int}|null the tile, or null
+     *   if the cell is empty
+     * @throws \RuntimeException if the cell is out of range
+     */
+    public function getEstateTile(int $playerId, int $col, int $row): ?array
+    {
+        if (!PlayerBoard::validateCell($col, $row)) {
+            throw new \RuntimeException(sprintf('Estate cell out of range: (%d, %d)', $col, $row));
+        }
+        $row = $this->firstRow(
+            $this->getCollectionFromDb(
+                "SELECT `tile_id_str`, `facing` FROM `estate_tile` " .
+                "WHERE `player_id` = " . (int) $playerId .
+                " AND `grid_x` = " . (int) $col .
+                " AND `grid_y` = " . (int) $row .
+                " LIMIT 1"
+            )
+        );
+        if ($row === null) {
+            return null;
+        }
+        return [
+            'tile_id_str' => (string) $row['tile_id_str'],
+            'facing'      => (int) ($row['facing'] ?? PlayerBoard::FACING_UP),
+        ];
+    }
+
+    /**
+     * Whether a player's grid cell already holds an Artisan (rulebook p.13:
+     * "the Artisan may be placed on a space not already occupied by another
+     * Artisan"). Reads the `estate_artisan` table (the source of truth for the
+     * occupancy rule).
+     *
+     * @param int $playerId
+     * @param int $col grid column 0-2
+     * @param int $row grid row 0-2
+     * @return bool true if an Artisan already sits in the cell
+     * @throws \RuntimeException if the cell is out of range
+     */
+    public function isEstateArtisanCellOccupied(int $playerId, int $col, int $row): bool
+    {
+        if (!PlayerBoard::validateCell($col, $row)) {
+            throw new \RuntimeException(sprintf('Estate cell out of range: (%d, %d)', $col, $row));
+        }
+        $rows = $this->getCollectionFromDb(
+            "SELECT `id` FROM `estate_artisan` " .
+            "WHERE `player_id` = " . (int) $playerId .
+            " AND `grid_x` = " . (int) $col .
+            " AND `grid_y` = " . (int) $row .
+            " LIMIT 1"
+        );
+        return $this->firstRow($rows) !== null;
+    }
+
+    /**
+     * Record that a player has placed an Artisan in a grid cell (the Production
+     * Area). The cell must be in range and not already hold an Artisan (the
+     * occupancy rule — the UNIQUE key on player+cell backstops it). The caller
+     * (ProduceAction::actPlaceArtisan) validates the rest (the power budget, an
+     * available Artisan, and the Tamer precondition for an Animal tile).
+     *
+     * @param int $playerId
+     * @param int $col grid column 0-2 (0 = stone, 1 = wood, 2 = wheat)
+     * @param int $row grid row 0-2 (0 = coin, 1 = wine, 2 = horse)
+     * @return array{player_id: int, grid_x: int, grid_y: int} the placed Artisan
+     * @throws \RuntimeException if the cell is out of range or already holds an
+     *   Artisan
+     */
+    public function placeEstateArtisan(int $playerId, int $col, int $row): array
+    {
+        if (!PlayerBoard::validateCell($col, $row)) {
+            throw new \RuntimeException(sprintf('Estate cell out of range: (%d, %d)', $col, $row));
+        }
+        if ($this->isEstateArtisanCellOccupied($playerId, $col, $row)) {
+            throw new \RuntimeException(sprintf('Estate cell (%d, %d) already holds an Artisan', $col, $row));
+        }
+        static::DbQuery(
+            sprintf(
+                "INSERT INTO `estate_artisan` (`player_id`, `grid_x`, `grid_y`) " .
+                "VALUES (%d, %d, %d)",
+                (int) $playerId,
+                (int) $col,
+                (int) $row
+            )
+        );
+        return [
+            'player_id' => $playerId,
+            'grid_x'    => $col,
+            'grid_y'    => $row,
+        ];
+    }
+
+    /**
+     * The number of Artisans a player already has in the same ROW or COLUMN as a
+     * cell (rulebook p.13: "collect 1 extra Good from the row and column ... for
+     * every other Artisan already present in that row or column"). The count is
+     * taken over the `estate_artisan` table and EXCLUDES the Artisan being placed
+     * (the caller reads it BEFORE placing, so the just-placed Artisan is not yet
+     * recorded — see ProduceAction::actPlaceArtisan). An Artisan in the same row
+     * (grid_y = $row) or the same column (grid_x = $col) counts; the two sets are
+     * disjoint (no cell is both the same row and the same column as the target —
+     * that would be the target cell itself, which is empty), so there is no double
+     * counting.
+     *
+     * @param int $playerId
+     * @param int $col the target grid column 0-2
+     * @param int $row the target grid row 0-2
+     * @return int the number of other Artisans in that row or column (>= 0)
+     * @throws \RuntimeException if the cell is out of range
+     */
+    public function countEstateArtisansInLine(int $playerId, int $col, int $row): int
+    {
+        if (!PlayerBoard::validateCell($col, $row)) {
+            throw new \RuntimeException(sprintf('Estate cell out of range: (%d, %d)', $col, $row));
+        }
+        $row = $this->firstRow(
+            $this->getCollectionFromDb(
+                "SELECT COUNT(*) AS n FROM `estate_artisan` " .
+                "WHERE `player_id` = " . (int) $playerId .
+                " AND (`grid_x` = " . (int) $col . " OR `grid_y` = " . (int) $row . ")"
+            )
+        );
+        return $row === null ? 0 : (int) ($row['n'] ?? 0);
+    }
+
+    /**
+     * Collect the Produce placement's row + column rewards (rulebook p.13:
+     * "immediately collect the Goods shown in the row and column where the Artisan
+     * was placed" plus "1 extra Good from the row and column ... for every other
+     * Artisan already present in that row or column"). The cell's column (the
+     * PlayerBoard::ESTATE_COLUMNS label, always a Good — stone/wood/wheat) and row
+     * (PlayerBoard::ESTATE_ROWS, a Good — wine/horse — or a Coin for the coin row)
+     * each yield 1 of their resource, plus 1 extra of each for every OTHER Artisan
+     * already in that row or column: the multiplier is (1 + $otherArtisans), where
+     * $otherArtisans is countEstateArtisansInLine read BEFORE the new Artisan is
+     * placed (so the new one is not counted). Goods are clamped to 0..GOOD_MAX by
+     * addGood (excess wasted, p.3); the coin row is uncapped (addCoins).
+     *
+     * This is the column/row half of the reward; the Estate-Tile reward (if the
+     * cell holds an active tile) is a separate concern — see
+     * estateTilePlacementReward / collectProduceArtisanRewards.
+     *
+     * @param int $playerId the placing player
+     * @param int $col      the grid column 0-2
+     * @param int $row      the grid row 0-2
+     * @param int $otherArtisans the count of OTHER Artisans already in the row or
+     *   column (countEstateArtisansInLine, read before placing); floored at 0
+     * @return array{colReward: array, rowReward: array, multiplier: int} the two
+     *   rewards applied (each `type` is 'good' or 'coin', `name` the resource,
+     *   `amount` the count collected, 1 + $otherArtisans) and the multiplier
+     */
+    public function applyProduceRowColumnRewards(int $playerId, int $col, int $row, int $otherArtisans): array
+    {
+        $multiplier = 1 + max(0, (int) $otherArtisans);
+
+        // The column is always a Good (stone/wood/wheat).
+        $colLabel = PlayerBoard::columnLabel($col);
+        $this->addGood($playerId, $colLabel, $multiplier);
+        $colReward = ['type' => 'good', 'name' => $colLabel, 'amount' => $multiplier];
+
+        // The row is a Good (wine/horse) or a Coin (the coin row).
+        $rowLabel = PlayerBoard::rowLabel($row);
+        if ($rowLabel === 'coin') {
+            $this->addCoins($playerId, $multiplier);
+            $rowReward = ['type' => 'coin', 'name' => 'coin', 'amount' => $multiplier];
+        } else {
+            $this->addGood($playerId, $rowLabel, $multiplier);
+            $rowReward = ['type' => 'good', 'name' => $rowLabel, 'amount' => $multiplier];
+        }
+
+        return [
+            'colReward'  => $colReward,
+            'rowReward'  => $rowReward,
+            'multiplier' => $multiplier,
+        ];
+    }
+
+    /**
+     * Classify the reward of an Estate Tile when an Artisan is placed on it
+     * (rulebook p.13: "if you placed your Artisan on an Estate Tile, you may also
+     * collect the reward shown on that tile"). The result is a discriminated union
+     * on `type`:
+     *   - 'resource' — a collectable resource the caller applies immediately
+     *     (a `reward` of `type` 'good'/'coin'/'influence', `name`, `amount`). The
+     *     PRODUCTION tiles yield their Good/Influence; the 4-Coin INCOME tile
+     *     yields 4 Coins.
+     *   - 'action'   — NOT a collectable resource: the tile grants a choice the
+     *     player makes, so it is returned PENDING (a `reward` describing the
+     *     choice) for the caller to flag, not applied here. These are the
+     *     goods-of-choice INCOME tile (3 Goods of your choice), the CONVERSION
+     *     tiles (a cost -> a gain, optional), and the four single-use ACTION-like
+     *     tiles (build/recruit/hippodrome/sail — the "ability to perform an
+     *     additional action" caveat of rulebook p.13; EstateTiles::ACTION_LIKE_
+     *     KINDS / mimicsAction).
+     *   - 'none'     — no collectable reward: the ANIMAL tiles (the 5 basics + the
+     *     Lion) score at end game only; placing an Artisan on one (legal only with
+     *     a Tamer in play — checked separately) collects nothing.
+     *
+     * An unknown tile id yields `type` 'none' (defensive; the caller only passes
+     * ids that exist on the grid).
+     *
+     * @param string $tileIdStr the tile's DOM id (an active, face-up tile)
+     * @return array{kind: string, type: 'resource'|'action'|'none', reward?: array}
+     */
+    public function estateTilePlacementReward(string $tileIdStr): array
+    {
+        $tile = EstateTiles::byId($tileIdStr);
+        if ($tile === null) {
+            return ['kind' => 'unknown', 'type' => 'none'];
+        }
+        $kind = (string) $tile['kind'];
+        $effect = $tile['effect'];
+
+        // Production: collect the depicted Good or Influence, each placement.
+        if ($kind === EstateTiles::KIND_PRODUCTION) {
+            $isInfluence = (string) ($effect['resource'] ?? 'good') === 'influence';
+            return [
+                'kind' => $kind,
+                'type' => 'resource',
+                'reward' => [
+                    'type'   => $isInfluence ? 'influence' : 'good',
+                    'name'   => $isInfluence ? 'influence' : (string) $effect['good'],
+                    'amount' => (int) $effect['amount'],
+                ],
+            ];
+        }
+
+        // Income: the 4-Coin tile yields Coins (a resource); the 3-Goods-of-choice
+        // tile needs a player choice (pending).
+        if ($kind === EstateTiles::KIND_INCOME) {
+            $isCoin = (string) ($effect['resource'] ?? 'good') === 'coin';
+            if ($isCoin) {
+                return [
+                    'kind'   => $kind,
+                    'type'   => 'resource',
+                    'reward' => ['type' => 'coin', 'name' => 'coin', 'amount' => (int) $effect['amount']],
+                ];
+            }
+            return [
+                'kind'   => $kind,
+                'type'   => 'action',
+                'reward' => ['type' => 'good_choice', 'amount' => (int) $effect['amount']],
+            ];
+        }
+
+        // Conversion: the player MAY perform the depicted conversion (a cost -> a
+        // gain), once per placement — a choice (the cost must be paid), so pending.
+        if ($kind === EstateTiles::KIND_CONVERSION) {
+            return [
+                'kind'   => $kind,
+                'type'   => 'action',
+                'reward' => [
+                    'type' => 'conversion',
+                    'cost' => $effect['cost'] ?? [],
+                    'gain' => $effect['gain'] ?? null,
+                ],
+            ];
+        }
+
+        // The four single-use action tiles (build/recruit/hippodrome/sail): the
+        // reward is the "ability to perform an additional action" (rulebook p.13
+        // caveat — EstateTiles::ACTION_LIKE_KINDS), a choice the player makes, so
+        // pending (the full action resolution is a later step).
+        if (in_array($kind, EstateTiles::ACTION_LIKE_KINDS, true)) {
+            return [
+                'kind'   => $kind,
+                'type'   => 'action',
+                'reward' => ['type' => 'action', 'action' => $kind],
+            ];
+        }
+
+        // Animal tiles (the 5 basics + the Lion): end-game scoring only — placing
+        // an Artisan on one (legal only with a Tamer in play, checked separately)
+        // collects nothing.
+        return ['kind' => $kind, 'type' => 'none'];
+    }
+
+    /**
+     * Collect the full reward of placing an Artisan in a grid cell (rulebook p.13):
+     * the column + row rewards (base + the "+1 extra" per other Artisan — see
+     * applyProduceRowColumnRewards) applied immediately, plus the active Estate
+     * Tile's reward (if the cell holds a face-up tile): a resource reward is
+     * applied here, an action/choice reward is returned PENDING (not applied — the
+     * player makes the choice, a later step), and an animal tile yields nothing.
+     *
+     * The $otherArtisans count is read by the caller BEFORE placing the new
+     * Artisan (countEstateArtisansInLine), so the just-placed Artisan is not
+     * counted in the "+1 extra" bonus. The tile reward
+     * is read from the cell's current tile (an Artisan and a tile are independent
+     * layers, so reading the tile before or after placing the Artisan is
+     * equivalent).
+     *
+     * @param int $playerId the placing player
+     * @param int $col      the grid column 0-2
+     * @param int $row      the grid row 0-2
+     * @param int $otherArtisans the count of OTHER Artisans already in the row or
+     *   column (countEstateArtisansInLine, read before placing); floored at 0
+     * @return array{
+     *   col: int, row: int, multiplier: int, otherArtisans: int,
+     *   colReward: array, rowReward: array,
+     *   tile: array{tile_id_str: string, kind: string, type: string, reward: array}|null
+     * } the rewards applied (colReward/rowReward; tile for the tile's reward,
+     *   null when the cell holds no active tile or the tile yields no reward),
+     *   with the tile's `type` distinguishing a resource (applied) from an action
+     *   (pending — see estateTilePlacementReward)
+     * @throws \RuntimeException if the cell is out of range
+     */
+    public function collectProduceArtisanRewards(int $playerId, int $col, int $row, int $otherArtisans): array
+    {
+        if (!PlayerBoard::validateCell($col, $row)) {
+            throw new \RuntimeException(sprintf('Estate cell out of range: (%d, %d)', $col, $row));
+        }
+
+        // 1. The column + row rewards (base + "+1 extra" per other Artisan), applied.
+        $rc = $this->applyProduceRowColumnRewards($playerId, $col, $row, $otherArtisans);
+
+        // 2. The active Estate Tile's reward (if the cell holds a face-up tile).
+        //    A face-down (used single-use) tile is not active: no reward.
+        $tileReward = null;
+        $cell = $this->getEstateTile($playerId, $col, $row);
+        if ($cell !== null && (int) $cell['facing'] === PlayerBoard::FACING_UP) {
+            $classified = $this->estateTilePlacementReward((string) $cell['tile_id_str']);
+            if ($classified['type'] === 'resource') {
+                // Apply the resource reward (a Good / Coin / Influence).
+                $this->applyTileResourceReward($playerId, (array) $classified['reward']);
+            }
+            $tileReward = [
+                'tile_id_str' => (string) $cell['tile_id_str'],
+                'kind'        => (string) $classified['kind'],
+                'type'        => (string) $classified['type'],
+                'reward'      => $classified['reward'] ?? null,
+            ];
+        }
+
+        return [
+            'col'           => $col,
+            'row'           => $row,
+            'multiplier'    => $rc['multiplier'],
+            'otherArtisans' => max(0, (int) $otherArtisans),
+            'colReward'     => $rc['colReward'],
+            'rowReward'     => $rc['rowReward'],
+            'tile'          => $tileReward,
+        ];
+    }
+
+    /**
+     * Apply an estate-tile RESOURCE reward (the `reward` half of
+     * estateTilePlacementReward when its `type` is 'resource'): a Good (addGood,
+     * clamped to 0..GOOD_MAX), a Coin (addCoins, uncapped) or Influence
+     * (addInfluence, with the over-8-to-coins rule). The action/choice rewards
+     * (estateTilePlacementReward `type` 'action') are NOT applied here — they are
+     * returned pending for the player to resolve.
+     *
+     * @param int    $playerId
+     * @param array  $reward the reward (`type` 'good'/'coin'/'influence', `name`,
+     *   `amount`)
+     * @return void
+     */
+    private function applyTileResourceReward(int $playerId, array $reward): void
+    {
+        $type = (string) ($reward['type'] ?? 'good');
+        $amount = (int) ($reward['amount'] ?? 0);
+        if ($amount <= 0) {
+            return;
+        }
+        if ($type === 'coin') {
+            $this->addCoins($playerId, $amount);
+        } elseif ($type === 'influence') {
+            $this->addInfluence($playerId, $amount);
+        } else {
+            // A Good (addGood clamps to 0..GOOD_MAX, excess wasted, p.3).
+            $this->addGood($playerId, (string) ($reward['name'] ?? 'wheat'), $amount);
+        }
     }
 
     /**
@@ -3300,6 +3754,26 @@ class Game extends \Bga\GameFramework\Table
         return array_map(
             static fn (array $row): string => (string) ($row['follower_id_str'] ?? ''),
             is_array($rows) ? $rows : []
+        );
+    }
+
+    /**
+     * Whether the player has the Tamer Follower in their Follower Row (rulebook
+     * p.13 / p.20): the ONLY card that lets a player place an Artisan on an Animal
+     * Estate Tile (see ProduceAction::actPlaceArtisan, which checks this before
+     * allowing an Artisan onto an animal tile — EstateTiles::requiresTamer). The
+     * Follower Row is public (followerRowCardIds), so this is a plain membership
+     * test for the Tamer's DOM id (FollowerCards::FOLLOWER_TAMER_ID).
+     *
+     * @param int $playerId
+     * @return bool true if the Tamer is in the player's Follower Row
+     */
+    public function hasTamerInRow(int $playerId): bool
+    {
+        return in_array(
+            FollowerCards::FOLLOWER_TAMER_ID,
+            $this->followerRowCardIds($playerId),
+            true
         );
     }
 

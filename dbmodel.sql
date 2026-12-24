@@ -209,6 +209,45 @@ CREATE TABLE IF NOT EXISTS `estate_tile` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;
 
 
+-- Artisans placed in a player's 3x3 Production Area (the Estate grid).
+--
+-- During the Produce action (rulebook p.13) a player may place an Artisan from
+-- their Available Artisan Area into a cell of the Production Area. This table
+-- records WHICH cells hold an Artisan — the source of truth for two Produce-
+-- placement rules the per-player `player_artisans` count (the Available Area)
+-- cannot express:
+--   - the OCCUPANCY rule ("an Artisan may be placed on a space not already
+--     occupied by another Artisan") — a cell holds at most one Artisan (the
+--     UNIQUE key on player+cell);
+--   - the "+1 extra" bonus ("collect 1 extra Good from the row and column ... for
+--     every other Artisan already present in that row or column") — the count of
+--     Artisans in the same row or column (Game::countEstateArtisansInLine).
+--
+-- An Artisan can sit in a cell that holds NO Estate Tile (a tile is a separate
+-- table, estate_tile), so this is its own table, not a column on estate_tile.
+-- The geometry mirrors estate_tile (PlayerBoard owns the grid: grid_x = column
+-- 0-2 = stone/wood/wheat, grid_y = row 0-2 = coin/wine/horse).
+--
+-- The Artisans are recalled to the Available Area in the Cleanup Phase (step 4, a
+-- later step), which clears this table — there is no round column because the
+-- Produce placement is the only writer and Cleanup empties it wholesale. See
+-- Game::placeEstateArtisan / isEstateArtisanCellOccupied /
+-- countEstateArtisansInLine.
+--
+-- Columns:
+--   player_id : the owner of the Artisan
+--   grid_x    : the Estate grid column 0-2 (0 = stone, 1 = wood, 2 = wheat)
+--   grid_y    : the Estate grid row 0-2 (0 = coin, 1 = wine, 2 = horse)
+CREATE TABLE IF NOT EXISTS `estate_artisan` (
+  `id`        INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `player_id` INT UNSIGNED NOT NULL COMMENT 'Owner of the Artisan',
+  `grid_x`    TINYINT UNSIGNED NOT NULL COMMENT 'Estate grid column 0-2 (0 = stone, 1 = wood, 2 = wheat)',
+  `grid_y`    TINYINT UNSIGNED NOT NULL COMMENT 'Estate grid row 0-2 (0 = coin, 1 = wine, 2 = horse)',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_estate_artisan_cell` (`player_id`, `grid_x`, `grid_y`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;
+
+
 -- Estate Tiles Offer + supply (the shared "Upgrade Offer" on the main board,
 -- feature H, bottom-right).
 --

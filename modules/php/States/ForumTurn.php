@@ -406,6 +406,19 @@ class ForumTurn extends GameState
             // (ProduceAction::producePowerRemaining). Reset per turn so a fresh
             // turn re-opens the budget.
             'produce_power_used' => 0,
+            // The tile reward of a just-placed Artisan (this turn's Produce
+            // action) that is a CHOICE — an action-like tile (build/recruit/
+            // hippodrome/sail), a goods-of-choice tile, or a conversion — pending
+            // the player's resolution (a later step, rulebook p.13). A placement
+            // on such a tile flags it PENDING (ProduceAction::markPendingReward);
+            // the front end's "resolve reward" control reads it (ProduceAction::
+            // pendingReward, surfaced via getArgs / the "produceChanged"
+            // notification). A resource reward (a Good / Coin / Influence — the
+            // production and 4-Coin income tiles) is applied immediately and an
+            // animal tile collects nothing (its score is end-game), so neither is
+            // pending (the flag is null then). Reset per turn so a fresh turn
+            // starts with no pending reward.
+            'produce_pending_reward' => null,
         ];
     }
 

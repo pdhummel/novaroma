@@ -1,35 +1,66 @@
 <?php
 /**
- * Test for the Produce action's hire sub-action (rulebook p.13):
+ * Test for the Produce action (rulebook p.13). The action lets the player, for
+ * each power they have, perform one sub-action in any order (a power budget
+ * shared by the two sub-actions). It covers:
  *
  *   - ProduceAction::getArgs carries the shared action args (action id / player
- *     / power / subactionTaken) plus the hire button gates: `powerRemaining`
+ *     / power / subactionTaken) plus the sub-action button gates: `powerRemaining`
  *     (power minus the powers already spent this action), `wheat` (afford the
- *     1-Wheat hire cost) and `artisans` (the Available Artisan Area count).
- *   - actHireArtisan: pay 1 Wheat and take a new Artisan from the general supply
- *     into the Available Artisan Area, spending ONE of the action's powers (the
+ *     1-Wheat hire cost), `artisans` (the Available Artisan Area count) and
+ *     `pendingReward` (a just-placed Artisan's choice reward, null while none is
+ *     pending).
+ *
+ *   HIRE sub-action (actHireArtisan):
+ *   - pay 1 Wheat and take a new Artisan from the general supply into the
+ *     Available Artisan Area, spending ONE of the action's powers (the
  *     `produce_power_used` flag in the current turn). Emits "resourcesChanged"
  *     (the spent Wheat + the new Artisan, the board redraw, naming the player)
  *     and "produceChanged" (the fresh button gates). Repeatable while a power
  *     remains and a Wheat is held; once the power is spent the next hire throws
  *     ("no Produce power left").
  *   - The Available Artisan Area is NOT capped in play (rulebook p.13: "you may
- *     have any number of Artisans during the round"): a hire grows the count
+ *     have any number of Artisans during the round"): a hire can grow the count
  *     past 3 (the cap of 3 is a Cleanup concern, PlayerBoard::clampArtisans).
  *   - The hire is guarded (requireProduceActive) and throws when the active
  *     action is not the Produce action; a hire with no Wheat to pay throws
  *     before spending anything (no Artisan added, no power spent).
+ *
+ *   PLACE sub-action (actPlaceArtisan):
+ *   - move an Artisan from the Available Artisan Area into a cell of the 3x3
+ *     Production Area, immediately collecting the column good + row good (a Coin
+ *     for the coin row), plus 1 extra of each for every OTHER Artisan already in
+ *     that row or column (the "+1 extra" bonus, multiplier 1 + otherArtisans),
+ *     spending ONE of the action's powers and 1 Artisan. Emits "resourcesChanged"
+ *     (the spent Artisan + the collected goods), "estateGridChanged" (the fresh
+ *     9-cell grid, showing the placed Artisan) and "produceChanged" (the fresh
+ *     button gates, incl. the pending reward).
+ *   - Placement rules: a cell may not already hold an Artisan (occupancy); an
+ *     Artisan may not go on an Animal Estate Tile unless the player has the Tamer
+ *     Follower in their Follower Row (EstateTiles::requiresTamer / Game::
+ *     hasTamerInRow); all guards run before any mutation (a rejected place
+ *     changes nothing).
+ *   - The active Estate Tile's reward is collected on top of the column/row
+ *     reward: a resource reward (a Good / Coin / Influence — the production and
+ *     4-Coin income tiles) is applied immediately; an action/choice reward (an
+ *     action-like tile — build/recruit/hippodrome/sail — a goods-of-choice tile,
+ *     or a conversion) is flagged PENDING (the `produce_pending_reward` turn flag,
+ *     surfaced via getArgs / produceChanged) for the player to resolve (a later
+ *     step); an Animal tile collects nothing (its score is end-game).
  *   - The two completions (inherited from ActionStateBase) are mutually exclusive
  *     (rulebook p.7: forfeit OR take sub-actions, not both): Forfeit (actForfeit)
- *     closes once a hire is taken (it throws after one); End Action (actFinish)
- *     opens only after a hire (it throws before one). The "produceChanged"
- *     notification carries the `subactionTaken` gate. A fresh turn resets the
- *     `produce_power_used` flag.
+ *     closes once a hire OR a place is taken (it throws after one); End Action
+ *     (actFinish) opens only after a sub-action (it throws before one). The
+ *     "produceChanged" notification carries the `subactionTaken` gate. A fresh
+ *     turn resets the `produce_power_used` and `produce_pending_reward` flags.
  *
  * Stub approach mirrors test_trade_action.php: a minimal Table (in-memory player
- * resources + forum layout + emperor placement), a recording notify (all + player)
- * and globals store, then the real Game / ForumArea / PlayerBoard / ForumTurn /
- * ActionStateBase / ProduceAction are loaded and the state methods called directly.
+ * resources + forum layout + emperor placement, plus the placement path's
+ * estate_artisan and estate_tile layers and the Follower Row, for the Tamer
+ * check), a recording notify (all + player) and globals store, then the real Game
+ * / ForumArea / PlayerBoard / FollowerCards / Hippodrome / EstateTiles / ForumTurn
+ * / ActionStateBase / ProduceAction are loaded and the state methods called
+ * directly.
  *
  * Run from the project root:  php test/test_produce_action.php
  */
@@ -108,6 +139,17 @@ namespace Bga\GameFramework {
         /** @var array<int, array<string,int>> in-memory `player` resources,
          *  keyed by player_id then by resource suffix (e.g. "coins"). */
         public static array $playerResources = [];
+        /** @var array<int, array<string,int>> in-memory estate_artisan rows
+         *  (the 3x3 Production Area's Artisan layer): player_id / grid_x / grid_y. */
+        public static array $estateArtisan = [];
+        /** @var array<int, array<string,mixed>> in-memory estate_tile rows
+         *  (the 3x3 Production Area's tile layer): player_id / grid_x / grid_y /
+         *  tile_id_str / tile_name / facing. */
+        public static array $estateTile = [];
+        /** @var array<int, array<string,mixed>> in-memory follower_deck rows that
+         *  sit in a player's Follower Row (location 'row'): owner_player_id /
+         *  follower_id_str (the Tamer check, followerRowCardIds). */
+        public static array $followerRow = [];
 
         public function __construct()
         {
@@ -121,6 +163,9 @@ namespace Bga\GameFramework {
             self::$emperorPlacement = [];
             self::$playerCount = 2;
             self::$playerResources = [];
+            self::$estateArtisan = [];
+            self::$estateTile = [];
+            self::$followerRow = [];
         }
 
         // Framework read the real Game methods use. The real framework runs the
@@ -234,6 +279,129 @@ namespace Bga\GameFramework {
                     return [['id' => 1]];
                 }
                 return [];
+            }
+
+            // ---- estate_artisan (the 3x3 Production Area's Artisan layer) ----
+
+            // placeEstateArtisan: INSERT one (player_id, grid_x, grid_y) row.
+            if (preg_match('/INSERT INTO\s+`?estate_artisan`?/i', $sql)) {
+                $m = [];
+                if (preg_match('/VALUES\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*\)/i', $sql, $m)) {
+                    self::$estateArtisan[] = [
+                        'player_id' => (int) $m[1],
+                        'grid_x'    => (int) $m[2],
+                        'grid_y'    => (int) $m[3],
+                    ];
+                }
+                return;
+            }
+
+            // isEstateArtisanCellOccupied: one row at (player_id, grid_x, grid_y).
+            if (preg_match('/SELECT\s+`?id`?\s+FROM\s+`?estate_artisan`?/i', $sql)) {
+                $player = self::intOrNullFrom($sql, '`player_id`\s*=\s*(\d+)');
+                $gx = self::intOrNullFrom($sql, '`grid_x`\s*=\s*(\d+)');
+                $gy = self::intOrNullFrom($sql, '`grid_y`\s*=\s*(\d+)');
+                foreach (self::$estateArtisan as $a) {
+                    if (($player === null || $a['player_id'] === $player)
+                        && ($gx === null || $a['grid_x'] === $gx)
+                        && ($gy === null || $a['grid_y'] === $gy)
+                    ) {
+                        return [['id' => 1]];
+                    }
+                }
+                return [];
+            }
+
+            // countEstateArtisansInLine: COUNT(*) over (player_id, grid_x = col
+            // OR grid_y = row) — the "+1 extra" bonus counts the other Artisans in
+            // the same row or column.
+            if (preg_match('/COUNT\(\*\)\s+AS\s+n\s+FROM\s+`?estate_artisan`?/i', $sql)) {
+                $player = self::intOrNullFrom($sql, '`player_id`\s*=\s*(\d+)');
+                $gx = self::intOrNullFrom($sql, '`grid_x`\s*=\s*(\d+)');
+                $gy = self::intOrNullFrom($sql, '`grid_y`\s*=\s*(\d+)');
+                $n = 0;
+                foreach (self::$estateArtisan as $a) {
+                    if ($player !== null && $a['player_id'] !== $player) {
+                        continue;
+                    }
+                    // The WHERE is (grid_x = col OR grid_y = row): an Artisan
+                    // counts if it shares the column OR the row.
+                    if (($gx !== null && $a['grid_x'] === $gx)
+                        || ($gy !== null && $a['grid_y'] === $gy)
+                    ) {
+                        $n++;
+                    }
+                }
+                return [['n' => $n]];
+            }
+
+            // artisanCellKeys: all of a player's (grid_x, grid_y) cells.
+            if (preg_match('/SELECT\s+`?grid_x`?,\s*`?grid_y`?\s+FROM\s+`?estate_artisan`?/i', $sql)) {
+                $player = self::intOrNullFrom($sql, '`player_id`\s*=\s*(\d+)');
+                $out = [];
+                foreach (self::$estateArtisan as $a) {
+                    if ($player !== null && $a['player_id'] !== $player) {
+                        continue;
+                    }
+                    $out[] = ['grid_x' => $a['grid_x'], 'grid_y' => $a['grid_y']];
+                }
+                return $out;
+            }
+
+            // ---- estate_tile (the 3x3 Production Area's tile layer) ----------
+
+            // getEstateTile: one cell's (tile_id_str, facing) at
+            // (player_id, grid_x, grid_y). (Matched before the wider getEstateGrid
+            // read below — its SELECT leads with tile_id_str, facing.)
+            if (preg_match('/SELECT\s+`?tile_id_str`?,\s*`?facing`?\s+FROM\s+`?estate_tile`?/i', $sql)) {
+                $player = self::intOrNullFrom($sql, '`player_id`\s*=\s*(\d+)');
+                $gx = self::intOrNullFrom($sql, '`grid_x`\s*=\s*(\d+)');
+                $gy = self::intOrNullFrom($sql, '`grid_y`\s*=\s*(\d+)');
+                foreach (self::$estateTile as $t) {
+                    if (($player === null || $t['player_id'] === $player)
+                        && ($gx === null || $t['grid_x'] === $gx)
+                        && ($gy === null || $t['grid_y'] === $gy)
+                    ) {
+                        return [
+                            ['tile_id_str' => $t['tile_id_str'], 'facing' => $t['facing']],
+                        ];
+                    }
+                }
+                return [];
+            }
+
+            // getEstateGrid: all of a player's cells (grid_x, grid_y,
+            // tile_id_str, tile_name, facing), ordered by (grid_y, grid_x).
+            if (preg_match('/SELECT\s+`?grid_x`?,\s*`?grid_y`?,\s*`?tile_id_str`?\s+FROM\s+`?estate_tile`?/i', $sql)) {
+                $player = self::intOrNullFrom($sql, '`player_id`\s*=\s*(\d+)');
+                $out = [];
+                foreach (self::$estateTile as $t) {
+                    if ($player !== null && $t['player_id'] !== $player) {
+                        continue;
+                    }
+                    $out[] = [
+                        'grid_x'      => $t['grid_x'],
+                        'grid_y'      => $t['grid_y'],
+                        'tile_id_str' => $t['tile_id_str'],
+                        'tile_name'   => $t['tile_name'] ?? '',
+                        'facing'      => $t['facing'] ?? 0,
+                    ];
+                }
+                return $out;
+            }
+
+            // ---- follower_deck (the Follower Row, for the Tamer check) -------
+            // followerRowCardIds: the row's follower_id_str, in slot order.
+            if (preg_match('/SELECT\s+`?follower_id_str`?\s+FROM\s+`?follower_deck`?/i', $sql)) {
+                $player = self::intOrNullFrom($sql, 'owner_player_id\s*=\s*(\d+)');
+                $out = [];
+                foreach (self::$followerRow as $f) {
+                    if ($player !== null && $f['owner_player_id'] !== $player) {
+                        continue;
+                    }
+                    $out[] = ['follower_id_str' => $f['follower_id_str']];
+                }
+                return $out;
             }
 
             // ---- player resources -----------------------------------------
@@ -369,6 +537,11 @@ namespace {
     require __DIR__ . '/../modules/php/PlayerBoard.php';
     require __DIR__ . '/../modules/php/FollowerCards.php';
     require __DIR__ . '/../modules/php/Hippodrome.php';
+    // EstateTiles is needed by the placement path: collectProduceArtisanRewards
+    // (estateTilePlacementReward) and getEstateGrid (estateGridCellSprite) look up
+    // the placed tile's definition in the catalog, and actPlaceArtisan guards the
+    // Animal-tile placement with EstateTiles::requiresTamer.
+    require __DIR__ . '/../modules/php/EstateTiles.php';
     require __DIR__ . '/../modules/php/Game.php';
     require __DIR__ . '/../modules/php/States/ForumTurn.php';
     require __DIR__ . '/../modules/php/ActionStateBase.php';
@@ -471,7 +644,7 @@ namespace {
         return $found;
     }
 
-    echo "== Produce action hire sub-action tests ==\n";
+    echo "== Produce action (hire + place) sub-action tests ==\n";
 
     // -----------------------------------------------------------------------
     // 1. getArgs carries the shared action args + the hire button gates
@@ -737,6 +910,423 @@ namespace {
     $args = (new ProduceAction($g))->getArgs();
     assert_true((int) ($args['powerRemaining'] ?? -1) === 1, 'a mid-action refresh keeps the spent count (powerRemaining = 1 of 2)', $failures, $checks);
     assert_true((int) ($args['artisans'] ?? -1) === 1, 'a mid-action refresh keeps the hired Artisan (artisans = 1)', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 9. actPlaceArtisan (no tile): place 1 Artisan in the Production Area,
+    //    collecting the column + row reward (multiplier 1 with no other Artisan
+    //    in the line), spending 1 Artisan from the Available Area and 1 power,
+    //    and emitting resourcesChanged + estateGridChanged + produceChanged.
+    // -----------------------------------------------------------------------
+    echo "\n[9] actPlaceArtisan places an Artisan and collects the column + row reward\n";
+
+    // Grid: column 0/1/2 = stone/wood/wheat; row 0/1/2 = coin/wine/horse.
+    $g = make_game();
+    Table::$playerResources = [1 => ['wheat' => 0, 'horse' => 0, 'artisans' => 1]];
+    make_produce_turn($g); // power 1
+    (new ForumTurn($g))->actPerformAction('action-produce', 1);
+
+    // Place at (col 2 = wheat, row 2 = horse): otherArtisans = 0 -> multiplier 1.
+    (new ProduceAction($g))->actPlaceArtisan(2, 2, 1);
+
+    // The column good (wheat) and the row good (horse) are each collected once.
+    assert_true($g->getGood(1, 'wheat') === 1, 'placement collects 1 of the column good (wheat)', $failures, $checks);
+    assert_true($g->getGood(1, 'horse') === 1, 'placement collects 1 of the row good (horse)', $failures, $checks);
+    // The Artisan moves from the Available Area into the grid (1 -> 0).
+    assert_true($g->getArtisans(1) === 0, 'the Artisan leaves the Available Area (1 -> 0)', $failures, $checks);
+    // The cell now holds an Artisan (the occupancy layer).
+    assert_true($g->isEstateArtisanCellOccupied(1, 2, 2) === true, 'the placed cell holds an Artisan', $failures, $checks);
+    // One power is spent (the budget shared with the hire).
+    assert_true((int) ($g->getCurrentTurn()['produce_power_used'] ?? 0) === 1, 'a placement spends one power (produce_power_used = 1)', $failures, $checks);
+    assert_true($g->hasActionSubActionTaken(), 'a placement marks a sub-action taken', $failures, $checks);
+    // No tile on the cell -> no pending reward.
+    assert_true((new ProduceAction($g))->getArgs()['pendingReward'] === null, 'a placement on an empty cell leaves no pending reward', $failures, $checks);
+
+    // Three in-state notifications (BGA does not re-run onEnteringState): the
+    // board redraw (resourcesChanged), the grid redraw (estateGridChanged) and
+    // the button re-render (produceChanged).
+    assert_true(find_notify($g, 'resourcesChanged') !== null, 'a placement emits resourcesChanged (board redraw)', $failures, $checks);
+    $gridNotif = find_notify($g, 'estateGridChanged');
+    assert_true($gridNotif !== null, 'a placement emits estateGridChanged (grid redraw)', $failures, $checks);
+    $eg = $gridNotif[1];
+    assert_true((int) ($eg['playerId'] ?? 0) === 1, 'estateGridChanged carries the acting player (FE key)', $failures, $checks);
+    assert_true((int) ($eg['col'] ?? -1) === 2 && (int) ($eg['row'] ?? -1) === 2, 'estateGridChanged carries the placed cell (2,2)', $failures, $checks);
+    assert_true(is_array($eg['grid'] ?? null) && count($eg['grid']) === 9, 'estateGridChanged carries the fresh 9-cell grid', $failures, $checks);
+    // The fresh grid marks the just-placed cell as holding an Artisan.
+    $cell = null;
+    foreach ($eg['grid'] as $c) {
+        if (($c['col'] ?? -1) === 2 && ($c['row'] ?? -1) === 2) {
+            $cell = $c;
+        }
+    }
+    assert_true($cell !== null && ($cell['artisan'] ?? false) === true, 'the fresh grid marks cell (2,2) as holding an Artisan', $failures, $checks);
+    assert_true(find_notify($g, 'produceChanged') !== null, 'a placement emits produceChanged (button re-render)', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 10. The "+1 extra" bonus per OTHER Artisan in the same ROW (rulebook p.13:
+    //     "collect 1 extra Good from the row and column ... for every other
+    //     Artisan already present in that row or column").
+    // -----------------------------------------------------------------------
+    echo "\n[10] the +1 extra bonus per other Artisan in the same row\n";
+
+    $g = make_game();
+    Table::$playerResources = [1 => ['stone' => 0, 'wood' => 0, 'coins' => 0, 'artisans' => 2]];
+    make_produce_turn($g, true); // power 2 (Patrician + Emperor in column 2)
+    (new ForumTurn($g))->actPerformAction('action-produce', 1);
+
+    // First placement at (col 0 = stone, row 0 = coin): 1 stone + 1 coin.
+    (new ProduceAction($g))->actPlaceArtisan(0, 0, 1);
+    assert_true($g->getGood(1, 'stone') === 1, 'first placement: 1 stone (column)', $failures, $checks);
+    assert_true($g->getCoins(1) === 1, 'first placement: 1 coin (row)', $failures, $checks);
+
+    // Second placement at (col 1 = wood, row 0 = coin): the first Artisan shares
+    // the ROW (row 0), so otherArtisans = 1 -> multiplier 2 -> 2 wood + 2 coin.
+    (new ProduceAction($g))->actPlaceArtisan(1, 0, 1);
+    assert_true($g->getGood(1, 'wood') === 2, 'second placement: 2 wood (1 + 1 extra for the other Artisan in the row)', $failures, $checks);
+    assert_true($g->getCoins(1) === 3, 'second placement: 2 more coins (1 + 1 extra) -> 3 total', $failures, $checks);
+    assert_true($g->getArtisans(1) === 0, 'both Artisans are placed (2 -> 0)', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['produce_power_used'] ?? 0) === 2, 'two powers are spent (produce_power_used = 2)', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 11. The "+1 extra" bonus per OTHER Artisan in the same COLUMN (the other
+    //     arm of the same rule).
+    // -----------------------------------------------------------------------
+    echo "\n[11] the +1 extra bonus per other Artisan in the same column\n";
+
+    $g = make_game();
+    Table::$playerResources = [1 => ['stone' => 0, 'wine' => 0, 'coins' => 0, 'artisans' => 2]];
+    make_produce_turn($g, true); // power 2
+    (new ForumTurn($g))->actPerformAction('action-produce', 1);
+
+    // First placement at (col 0 = stone, row 0 = coin): 1 stone + 1 coin.
+    (new ProduceAction($g))->actPlaceArtisan(0, 0, 1);
+
+    // Second placement at (col 0 = stone, row 1 = wine): the first Artisan shares
+    // the COLUMN (col 0), so otherArtisans = 1 -> multiplier 2 -> 2 stone + 2 wine.
+    (new ProduceAction($g))->actPlaceArtisan(0, 1, 1);
+    assert_true($g->getGood(1, 'stone') === 3, 'second placement: 2 more stone (1 + 1 extra for the other Artisan in the column) -> 3 total', $failures, $checks);
+    assert_true($g->getGood(1, 'wine') === 2, 'second placement: 2 wine (1 + 1 extra)', $failures, $checks);
+    assert_true($g->getArtisans(1) === 0, 'both Artisans are placed (2 -> 0)', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 12. The occupancy rule: a cell already holding an Artisan cannot receive
+    //     another; a rejected placement changes nothing.
+    // -----------------------------------------------------------------------
+    echo "\n[12] a cell already holding an Artisan rejects a second (occupancy)\n";
+
+    $g = make_game();
+    Table::$playerResources = [1 => ['wheat' => 0, 'horse' => 0, 'artisans' => 2]];
+    make_produce_turn($g, true); // power 2
+    (new ForumTurn($g))->actPerformAction('action-produce', 1);
+
+    (new ProduceAction($g))->actPlaceArtisan(2, 2, 1); // first placement, succeeds
+    assert_true($g->isEstateArtisanCellOccupied(1, 2, 2) === true, 'the first placement occupies the cell', $failures, $checks);
+    assert_true($g->getArtisans(1) === 1, 'one Artisan remains after the first placement', $failures, $checks);
+
+    // A second placement on the same cell throws (the occupancy rule) and changes
+    // nothing (no Artisan spent, no power spent).
+    $artisansBefore = $g->getArtisans(1);
+    $powerBefore = (int) ($g->getCurrentTurn()['produce_power_used'] ?? 0);
+    assert_throws(
+        static fn () => (new ProduceAction($g))->actPlaceArtisan(2, 2, 1),
+        'a second placement on an occupied cell throws (occupancy rule)',
+        $failures, $checks
+    );
+    assert_true($g->getArtisans(1) === $artisansBefore, 'a rejected (occupied) placement spends no Artisan', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['produce_power_used'] ?? 0) === $powerBefore, 'a rejected (occupied) placement spends no power', $failures, $checks);
+    assert_true($g->getGood(1, 'wheat') === 1, 'a rejected (occupied) placement collects no goods', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 13. An Artisan may go on an Animal Estate Tile only if the player has the
+    //     Tamer Follower in their Follower Row (rulebook p.13 / p.20).
+    // -----------------------------------------------------------------------
+    echo "\n[13] an Animal tile requires the Tamer in the Follower Row\n";
+
+    // (a) Without the Tamer: the placement throws and changes nothing.
+    $g = make_game();
+    Table::$playerResources = [1 => ['stone' => 0, 'coins' => 0, 'artisans' => 1]];
+    Table::$estateTile = [
+        ['player_id' => 1, 'grid_x' => 0, 'grid_y' => 0, 'tile_id_str' => 'estate-basic-bear', 'tile_name' => 'Bear', 'facing' => 0],
+    ];
+    make_produce_turn($g); // power 1
+    (new ForumTurn($g))->actPerformAction('action-produce', 1);
+    assert_true($g->hasTamerInRow(1) === false, 'no Tamer in the Follower Row', $failures, $checks);
+    assert_throws(
+        static fn () => (new ProduceAction($g))->actPlaceArtisan(0, 0, 1),
+        'placing on an Animal tile without the Tamer throws',
+        $failures, $checks
+    );
+    assert_true($g->getArtisans(1) === 1, 'a rejected (no-Tamer) placement spends no Artisan', $failures, $checks);
+    assert_true($g->isEstateArtisanCellOccupied(1, 0, 0) === false, 'a rejected (no-Tamer) placement places no Artisan', $failures, $checks);
+
+    // (b) With the Tamer: the placement succeeds; the Animal tile collects no
+    // reward (its score is end-game), but the column + row reward is collected.
+    $g = make_game();
+    Table::$playerResources = [1 => ['stone' => 0, 'coins' => 0, 'artisans' => 1]];
+    Table::$estateTile = [
+        ['player_id' => 1, 'grid_x' => 0, 'grid_y' => 0, 'tile_id_str' => 'estate-basic-bear', 'tile_name' => 'Bear', 'facing' => 0],
+    ];
+    Table::$followerRow = [
+        ['owner_player_id' => 1, 'follower_id_str' => 'follower-tamer'],
+    ];
+    make_produce_turn($g); // power 1
+    (new ForumTurn($g))->actPerformAction('action-produce', 1);
+    assert_true($g->hasTamerInRow(1) === true, 'the Tamer is in the Follower Row', $failures, $checks);
+    (new ProduceAction($g))->actPlaceArtisan(0, 0, 1);
+    assert_true($g->isEstateArtisanCellOccupied(1, 0, 0) === true, 'with the Tamer, the Artisan is placed on the Animal tile', $failures, $checks);
+    assert_true($g->getGood(1, 'stone') === 1, 'the column good (stone) is still collected on an Animal tile', $failures, $checks);
+    assert_true($g->getCoins(1) === 1, 'the row coin is still collected on an Animal tile', $failures, $checks);
+    assert_true($g->getArtisans(1) === 0, 'the Artisan is spent (1 -> 0)', $failures, $checks);
+    // An Animal tile collects no reward (its score is end-game) -> not pending.
+    assert_true((new ProduceAction($g))->getArgs()['pendingReward'] === null, 'an Animal tile collects no reward (not pending)', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 14. A PRODUCTION tile adds its reward on top of the column + row reward.
+    // -----------------------------------------------------------------------
+    echo "\n[14] a production tile adds its reward on top of the row + column reward\n";
+
+    $g = make_game();
+    Table::$playerResources = [1 => ['wheat' => 0, 'horse' => 0, 'artisans' => 1]];
+    Table::$estateTile = [
+        ['player_id' => 1, 'grid_x' => 2, 'grid_y' => 2, 'tile_id_str' => 'estate-basic-horse-0', 'tile_name' => 'Horse', 'facing' => 0],
+    ];
+    make_produce_turn($g); // power 1
+    (new ForumTurn($g))->actPerformAction('action-produce', 1);
+    (new ProduceAction($g))->actPlaceArtisan(2, 2, 1);
+    // col 2 = wheat -> 1 wheat; row 2 = horse -> 1 horse; the Horse production tile
+    // -> +1 horse. Total: wheat 1, horse 2.
+    assert_true($g->getGood(1, 'wheat') === 1, 'the column good (wheat) is collected', $failures, $checks);
+    assert_true($g->getGood(1, 'horse') === 2, 'the row good (horse) + the Horse tile (1 + 1) = 2 horse', $failures, $checks);
+    assert_true((new ProduceAction($g))->getArgs()['pendingReward'] === null, 'a production (resource) tile is not pending', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 15. The 4-Coin INCOME tile adds its Coins (a resource) on top of the
+    //     column + row reward.
+    // -----------------------------------------------------------------------
+    echo "\n[15] the 4-Coin income tile adds its Coins (a resource)\n";
+
+    $g = make_game();
+    Table::$playerResources = [1 => ['wood' => 0, 'wine' => 0, 'coins' => 0, 'artisans' => 1]];
+    Table::$estateTile = [
+        ['player_id' => 1, 'grid_x' => 1, 'grid_y' => 1, 'tile_id_str' => 'estate-special-income-coins', 'tile_name' => 'Income: 4 Coins', 'facing' => 0],
+    ];
+    make_produce_turn($g); // power 1
+    (new ForumTurn($g))->actPerformAction('action-produce', 1);
+    (new ProduceAction($g))->actPlaceArtisan(1, 1, 1);
+    // col 1 = wood -> 1 wood; row 1 = wine -> 1 wine; the 4-Coin income tile -> +4
+    // coins.
+    assert_true($g->getGood(1, 'wood') === 1, 'the column good (wood) is collected', $failures, $checks);
+    assert_true($g->getGood(1, 'wine') === 1, 'the row good (wine) is collected', $failures, $checks);
+    assert_true($g->getCoins(1) === 4, 'the 4-Coin income tile adds 4 coins', $failures, $checks);
+    assert_true((new ProduceAction($g))->getArgs()['pendingReward'] === null, 'a 4-Coin income (resource) tile is not pending', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 16. An ACTION-LIKE tile (Build) is NOT a collectable resource: its reward
+    //     is a choice the player makes, so it is flagged PENDING (not applied),
+    //     while the column + row reward is still collected. The pending reward is
+    //     surfaced via getArgs AND the produceChanged notification.
+    // -----------------------------------------------------------------------
+    echo "\n[16] an action-like (Build) tile flags a PENDING reward (not applied)\n";
+
+    $g = make_game();
+    Table::$playerResources = [1 => ['wood' => 0, 'wine' => 0, 'artisans' => 1]];
+    Table::$estateTile = [
+        ['player_id' => 1, 'grid_x' => 1, 'grid_y' => 1, 'tile_id_str' => 'estate-special-build', 'tile_name' => 'Build', 'facing' => 0],
+    ];
+    make_produce_turn($g); // power 1
+    (new ForumTurn($g))->actPerformAction('action-produce', 1);
+    (new ProduceAction($g))->actPlaceArtisan(1, 1, 1);
+
+    // The column + row reward is still collected (the tile's action is not).
+    assert_true($g->getGood(1, 'wood') === 1, 'the column good (wood) is collected even with an action-like tile', $failures, $checks);
+    assert_true($g->getGood(1, 'wine') === 1, 'the row good (wine) is collected even with an action-like tile', $failures, $checks);
+    // The Build action itself is NOT performed (no building block placed here —
+    // the reward is pending the player's resolution, a later step).
+    $pending = (new ProduceAction($g))->getArgs()['pendingReward'];
+    assert_true(is_array($pending), 'getArgs surfaces the pending reward after an action-like placement', $failures, $checks);
+    assert_true(($pending['tile_id_str'] ?? null) === 'estate-special-build', 'the pending reward names the Build tile', $failures, $checks);
+    assert_true(($pending['type'] ?? null) === 'action', 'the pending reward is an action (not a collectable resource)', $failures, $checks);
+    assert_true(($pending['reward']['action'] ?? null) === 'build', 'the pending reward describes the Build action to resolve', $failures, $checks);
+    // The produceChanged notification carries the same pending reward (so the
+    // front end opens the "resolve reward" control).
+    $pc = find_notify($g, 'produceChanged');
+    assert_true($pc !== null, 'the action-like placement emits produceChanged', $failures, $checks);
+    assert_true(is_array($pc[1]['pendingReward'] ?? null), 'produceChanged carries the pending reward', $failures, $checks);
+    assert_true(($pc[1]['pendingReward']['tile_id_str'] ?? null) === 'estate-special-build', 'produceChanged names the Build tile in the pending reward', $failures, $checks);
+    // The grid still shows the placed Artisan.
+    assert_true($g->isEstateArtisanCellOccupied(1, 1, 1) === true, 'the Artisan is placed even though its tile reward is pending', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 17. The Forfeit / End-Action gate flips on a placement (a placement is a
+    //     non-forfeit sub-action, like a hire): End Action opens only after a
+    //     placement; Forfeit closes once a placement is taken.
+    // -----------------------------------------------------------------------
+    echo "\n[17] the Forfeit / End-Action gate flips on a placement\n";
+
+    $g = make_game();
+    Table::$playerResources = [1 => ['wheat' => 0, 'horse' => 0, 'artisans' => 1]];
+    make_produce_turn($g); // power 1
+    (new ForumTurn($g))->actPerformAction('action-produce', 1);
+
+    // Before a placement: End Action (actFinish) throws (no sub-action taken).
+    assert_throws(
+        static fn () => (new ProduceAction($g))->actFinish(1),
+        'End Action throws before any sub-action (a fresh action)',
+        $failures, $checks
+    );
+
+    (new ProduceAction($g))->actPlaceArtisan(2, 2, 1);
+
+    // After a placement: Forfeit throws (you may not forfeit after acting); End
+    // Action (actFinish) now succeeds (returns to ForumTurn).
+    assert_throws(
+        static fn () => (new ProduceAction($g))->actForfeit(1),
+        'Forfeit throws after a placement (a sub-action was taken)',
+        $failures, $checks
+    );
+    $next = (new ProduceAction($g))->actFinish(1);
+    assert_true($next === ForumTurn::class, 'End Action (actFinish) returns to ForumTurn after a placement', $failures, $checks);
+    assert_true($g->getActiveAction() === null, 'End Action clears the active action', $failures, $checks);
+    assert_true(($g->getCurrentTurn()['col_action_status'] ?? null) === Game::TURN_ACTION_PERFORMED, 'End Action marks the Produce (column) action performed', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 18. The power budget is SHARED by the hire and the place sub-actions
+    //     (rulebook p.13: "You may perform this action once for each power you
+    //     have ... in any order"): power 2 -> hire 1 then place 1 (or any mix).
+    // -----------------------------------------------------------------------
+    echo "\n[18] the power budget is shared by hire and place (power 2 -> hire 1 + place 1)\n";
+
+    $g = make_game();
+    Table::$playerResources = [1 => ['wheat' => 2, 'horse' => 0, 'artisans' => 1]];
+    make_produce_turn($g, true); // power 2
+    (new ForumTurn($g))->actPerformAction('action-produce', 1);
+
+    // First sub-action: hire (spends 1 Wheat + 1 power).
+    (new ProduceAction($g))->actHireArtisan(1);
+    assert_true($g->getGood(1, 'wheat') === 1, 'the hire spends 1 Wheat (2 -> 1)', $failures, $checks);
+    assert_true($g->getArtisans(1) === 2, 'the hire adds 1 Artisan (1 -> 2)', $failures, $checks);
+    assert_true((new ProduceAction($g))->getArgs()['powerRemaining'] === 1, 'after the hire, 1 power remains (of 2)', $failures, $checks);
+
+    // Second sub-action: place the just-hired Artisan (spends 1 Artisan + 1 power).
+    (new ProduceAction($g))->actPlaceArtisan(2, 2, 1);
+    assert_true($g->getArtisans(1) === 1, 'the place spends the Artisan (2 -> 1)', $failures, $checks);
+    assert_true($g->getGood(1, 'wheat') === 2, 'the place collects the column good (wheat 1 -> 2)', $failures, $checks);
+    assert_true($g->getGood(1, 'horse') === 1, 'the place collects the row good (horse 0 -> 1)', $failures, $checks);
+    assert_true((int) ($g->getCurrentTurn()['produce_power_used'] ?? 0) === 2, 'both powers are spent (produce_power_used = 2)', $failures, $checks);
+    assert_true((new ProduceAction($g))->getArgs()['powerRemaining'] === 0, 'no power remains (powerRemaining = 0)', $failures, $checks);
+
+    // A third sub-action of either kind throws: no power left.
+    assert_throws(
+        static fn () => (new ProduceAction($g))->actPlaceArtisan(0, 0, 1),
+        'a third place throws when no power remains',
+        $failures, $checks
+    );
+    assert_throws(
+        static fn () => (new ProduceAction($g))->actHireArtisan(1),
+        'a third hire throws when no power remains',
+        $failures, $checks
+    );
+    assert_true($g->getArtisans(1) === 1, 'a rejected (no-power) sub-action changes nothing (artisans still 1)', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 19. A placement with no Artisan to place throws before spending anything
+    //     (no power spent, no notification, no Artisan placed) — the guards run
+    //     before any mutation.
+    // -----------------------------------------------------------------------
+    echo "\n[19] a placement with no Artisan to place throws and changes nothing\n";
+
+    $g = make_game();
+    Table::$playerResources = [1 => ['wheat' => 0, 'horse' => 0, 'artisans' => 0]];
+    make_produce_turn($g); // power 1
+    (new ForumTurn($g))->actPerformAction('action-produce', 1);
+
+    assert_throws(
+        static fn () => (new ProduceAction($g))->actPlaceArtisan(2, 2, 1),
+        'a placement with no Artisan throws',
+        $failures, $checks
+    );
+    assert_true((int) ($g->getCurrentTurn()['produce_power_used'] ?? 0) === 0, 'a rejected (no-artisan) placement spends no power', $failures, $checks);
+    assert_true($g->getGood(1, 'wheat') === 0, 'a rejected (no-artisan) placement collects no goods', $failures, $checks);
+    assert_true(find_notify($g, 'estateGridChanged') === null, 'a rejected (no-artisan) placement emits no estateGridChanged', $failures, $checks);
+    assert_true(find_notify($g, 'produceChanged') === null, 'a rejected (no-artisan) placement emits no produceChanged', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 20. The per-turn produce_pending_reward flag: a fresh turn (newTurn) resets
+    //     it to null (it lives in the current turn, like produce_power_used).
+    // -----------------------------------------------------------------------
+    echo "\n[20] a fresh turn resets the produce_pending_reward flag\n";
+
+    // A fresh turn (ForumTurn::onEnteringState -> newTurn) carries the flag,
+    // reset to null (no pending reward at the start of a turn).
+    $g = make_game();
+    (new ForumTurn($g))->onEnteringState(1);
+    $turn = $g->getCurrentTurn();
+    assert_true(array_key_exists('produce_pending_reward', $turn), 'a fresh turn carries the produce_pending_reward flag', $failures, $checks);
+    assert_true($turn['produce_pending_reward'] === null, 'a fresh turn starts with no pending reward (null)', $failures, $checks);
+
+    // Once a placement leaves a reward pending, a mid-action refresh (re-reading
+    // the turn) still sees it: the flag lives in the current turn.
+    $g = make_game();
+    Table::$playerResources = [1 => ['wood' => 0, 'wine' => 0, 'artisans' => 1]];
+    Table::$estateTile = [
+        ['player_id' => 1, 'grid_x' => 1, 'grid_y' => 1, 'tile_id_str' => 'estate-special-build', 'tile_name' => 'Build', 'facing' => 0],
+    ];
+    make_produce_turn($g); // power 1
+    (new ForumTurn($g))->actPerformAction('action-produce', 1);
+    (new ProduceAction($g))->actPlaceArtisan(1, 1, 1); // leaves the Build reward pending
+    $pendingAfter = (new ProduceAction($g))->getArgs()['pendingReward'];
+    assert_true(is_array($pendingAfter) && ($pendingAfter['tile_id_str'] ?? null) === 'estate-special-build', 'a mid-action refresh keeps the pending reward', $failures, $checks);
+
+    // -----------------------------------------------------------------------
+    // 21. estateTilePlacementReward (Game) — the crux of "collect the reward of
+    //     any active estate tile ... some of which may be the ability to perform
+    //     an additional action as opposed to a resource" (rulebook p.13): it
+    //     classifies a tile's reward as a collectable RESOURCE (applied at once)
+    //     or an ACTION (a choice, flagged pending for the player to resolve), or
+    //     NONE (an animal tile scores at end game only).
+    // -----------------------------------------------------------------------
+    echo "\n[21] estateTilePlacementReward classifies resource vs action vs none\n";
+
+    $g = make_game();
+
+    // PRODUCTION (a Good): a collectable resource.
+    $prod = $g->estateTilePlacementReward('estate-basic-horse-0');
+    assert_true($prod['type'] === 'resource', 'a production (Good) tile is a resource', $failures, $checks);
+    assert_true($prod['reward']['type'] === 'good' && $prod['reward']['name'] === 'horse' && (int) $prod['reward']['amount'] === 1, 'the production reward is 1 of the depicted Good (horse)', $failures, $checks);
+
+    // PRODUCTION (Influence): a collectable resource (Influence, not a Good).
+    $infl = $g->estateTilePlacementReward('estate-basic-influence-0');
+    assert_true($infl['type'] === 'resource', 'a production (Influence) tile is a resource', $failures, $checks);
+    assert_true($infl['reward']['type'] === 'influence', 'the production reward is Influence', $failures, $checks);
+
+    // INCOME (4 Coins): a collectable resource (Coins).
+    $incCoins = $g->estateTilePlacementReward('estate-special-income-coins');
+    assert_true($incCoins['type'] === 'resource', 'the 4-Coin income tile is a resource', $failures, $checks);
+    assert_true($incCoins['reward']['type'] === 'coin' && (int) $incCoins['reward']['amount'] === 4, 'the income reward is 4 Coins', $failures, $checks);
+
+    // INCOME (3 Goods of your choice): NOT a resource — a choice (action).
+    $incGoods = $g->estateTilePlacementReward('estate-special-income-goods');
+    assert_true($incGoods['type'] === 'action', 'a goods-of-choice income tile is an action (a choice)', $failures, $checks);
+    assert_true($incGoods['reward']['type'] === 'good_choice' && (int) $incGoods['reward']['amount'] === 3, 'the goods-of-choice reward describes 3 Goods of choice', $failures, $checks);
+
+    // CONVERSION (pay a cost for a gain): NOT a resource — a choice (action).
+    $conv = $g->estateTilePlacementReward('estate-basic-coin-to-artisan-0');
+    assert_true($conv['type'] === 'action', 'a conversion tile is an action (a choice)', $failures, $checks);
+    assert_true($conv['reward']['type'] === 'conversion', 'the conversion reward describes a cost -> gain', $failures, $checks);
+
+    // ACTION-LIKE (Build): the "ability to perform an additional action" (p.13
+    // caveat) — NOT a resource (action).
+    $build = $g->estateTilePlacementReward('estate-special-build');
+    assert_true($build['type'] === 'action', 'an action-like (Build) tile is an action', $failures, $checks);
+    assert_true($build['reward']['action'] === 'build', 'the action-like reward names the additional action (build)', $failures, $checks);
+
+    // ANIMAL: end-game scoring only — placing an Artisan on one collects nothing
+    // (type 'none', not pending; the Tamer precondition is checked separately).
+    $animal = $g->estateTilePlacementReward('estate-basic-bear');
+    assert_true($animal['type'] === 'none', 'an Animal tile collects nothing (end-game scoring only)', $failures, $checks);
+
+    // Unknown id: defensive 'none' (the caller only passes ids on the grid).
+    $unknown = $g->estateTilePlacementReward('no-such-tile');
+    assert_true($unknown['type'] === 'none', 'an unknown tile id yields no reward (none)', $failures, $checks);
 
     // -----------------------------------------------------------------------
     // Summary

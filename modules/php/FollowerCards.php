@@ -157,6 +157,19 @@ class FollowerCards
     ];
 
     // -------------------------------------------------------------------------
+    // Named follower ids (a specific card the rules reference by name rather than
+    // by trigger — the others are addressed by their trigger action above).
+    // -------------------------------------------------------------------------
+
+    /**
+     * The DOM id of the Tamer card (rulebook p.13 / p.20): the ONLY card that
+     * lets a player place an Artisan on an Animal Estate Tile (Game::hasTamerInRow
+     * checks for it). It is a Permanent (∞) card with no action trigger
+     * (effect['trigger'] = null — see EFFECT_ALLOW_ANIMAL_ARTISAN).
+     */
+    public const FOLLOWER_TAMER_ID = 'follower-tamer';
+
+    // -------------------------------------------------------------------------
     // End-Game scoring metrics (the thing an End-Game card counts).
     // -------------------------------------------------------------------------
     //
