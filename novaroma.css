@@ -1950,7 +1950,12 @@
  * the hand-reveal popup's shell (.nr-follower-hand-popup*) and the Trade/Recruit
  * card-select classes (.nr-trade-selectable / .nr-trade-selected / the confirm
  * footer .nr-trade-popup-*). It shows the 5 offer tiles (selectable, each with
- * its slot cost) and the player's 3x3 grid (clickable cells), then confirms.
+ * its slot cost) in TWO labeled groups — Basic and Special — so the single
+ * Special tile (the 1-Wine offer) is unmistakably a Special Estate Tile (its
+ * artwork, e.g. the Lion, can look like a basic tile): a gold "Special" group
+ * title (`.nr-upgrade-popup-offer-group-special`) plus a "Special" corner badge
+ * on the tile (`.nr-upgrade-offer-special`). Then the player's 3x3 grid
+ * (clickable cells), then a confirm.
  */
 
 /* The running selection line ("Take "X" (cost) into cell Y"). */
@@ -1960,8 +1965,45 @@
     text-align: center;
 }
 
-/* The row of selectable offer tiles (a flex wrap, centred). */
+/* The offer, as a horizontal row of two labeled groups (Basic | Special) so the
+ * single Special tile (the 1-Wine offer) sits next to the basic tiles (as before)
+ * but is set apart by a vertical "bar" (the divider) and clearly marked. */
 .nr-upgrade-popup-offer {
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    justify-content: center;
+}
+
+/* The vertical "bar" between the Basic and Special sections: a thin gold rule
+ * that stretches to the full height of the row (the groups), with horizontal
+ * breathing room. */
+.nr-upgrade-popup-offer-divider {
+    align-self: stretch;
+    width: 2px;
+    margin: 0 18px;
+    background: rgba(242, 193, 78, 0.55);
+    border-radius: 1px;
+}
+
+/* One offer group (a title + a flex row of its tiles). */
+.nr-upgrade-popup-offer-group {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+}
+.nr-upgrade-popup-offer-group-title {
+    font: 600 12px/1.2 system-ui, sans-serif;
+    color: rgba(255, 255, 255, 0.75);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+/* The Special group (the 1-Wine tile) is accented to read as distinct. */
+.nr-upgrade-popup-offer-group-special .nr-upgrade-popup-offer-group-title {
+    color: #f2c14e;
+}
+.nr-upgrade-popup-offer-group-row {
     display: flex;
     flex-wrap: wrap;
     gap: 10px;
@@ -1994,6 +2036,22 @@
     pointer-events: none;
 }
 
+/* The "Special" corner badge (top-left) on a special offer tile (its artwork,
+ * e.g. the Lion, can look like a basic tile). Sits opposite the slot-cost badge
+ * (top-right). */
+.nr-upgrade-offer-special {
+    position: absolute;
+    top: 0;
+    left: 0;
+    padding: 1px 4px;
+    font: 700 10px/1.4 system-ui, sans-serif;
+    color: #1a1622;
+    background: #f2c14e;
+    border-radius: 0 0 6px 0;
+    z-index: 2;
+    pointer-events: none;
+}
+
 /* The grid wrapper (a title above the 3x3 grid). */
 .nr-upgrade-popup-grid-wrap {
     display: flex;
@@ -2008,13 +2066,14 @@
 }
 
 /* The popup's 3x3 grid (normal flow, centred; a fixed width so the cells have a
- * definite size — the board grid's absolute positioning does not apply here). */
+ * definite size — the board grid's absolute positioning does not apply here). A
+ * touch wider than the board grid so the cell labels read at a usable size. */
 .nr-upgrade-popup-grid {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     grid-template-rows: repeat(3, 1fr);
     gap: 2px;
-    width: 222px;
+    width: 270px;
     background: rgba(0, 0, 0, 0.28);
     border: 1px solid rgba(255, 255, 255, 0.28);
     border-radius: 4px;
@@ -2028,6 +2087,18 @@
 }
 .nr-upgrade-popup-grid .nr-estate-grid-cell:hover {
     border-color: rgba(242, 193, 78, 0.6);
+}
+/* The popup's cells are large enough to read; the board grid's 8px labels would
+ * be tiny here. Bump the empty-cell label (the col/row resources, e.g. "stone /
+ * coin") and the occupied cell's name (the unknown-tile fallback) up so the
+ * resources in each grid location read clearly. */
+.nr-upgrade-popup-grid .nr-estate-grid-cell-label {
+    font: 500 14px/1.15 system-ui, sans-serif;
+    color: rgba(255, 255, 255, 0.75);
+    padding: 2px;
+}
+.nr-upgrade-popup-grid .nr-estate-grid-tile-name {
+    font: 700 14px/1.15 system-ui, sans-serif;
 }
 /* The selected cell's ring (the offer tiles use .nr-trade-selected, the cells
  * use this — a separate highlight so the two selections read independently). */

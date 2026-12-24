@@ -1703,15 +1703,19 @@ class UpgradeAction extends ActionStateBase {
      * face-up offer tiles, 4 basic + 1 special, each with its slot cost) and 1 cell
      * of the acting player's 3x3 Production Area (gamedatas.estateGrids[me]) — an
      * empty cell (place the tile) OR an occupied cell (replace the tile there,
-     * which is discarded from the game). The two selections are independent; the
-     * confirm button is disabled until BOTH are chosen, then it sends
-     * actTakeEstateTile({ tileIdStr, col, row }) with the chosen tile's DOM id and
-     * the chosen cell's col/row. On success the "estateGridChanged" (the placed
-     * tile / the cell left empty), "estateOfferChanged" (the taken tile is gone
-     * from the offer, the supply refilled) and "upgradeChanged" (the `tileTaken`
-     * gate hides "Take an Estate Tile", the Forfeit / End-Action switch flips)
-     * notifications re-render the board, the offer and the buttons. Closes
-     * (cancels) on the backdrop, the close button, or Escape.
+     * which is discarded from the game). The offer is shown in TWO labeled groups
+     * (Basic / Special) so the single Special tile (the 1-Wine offer) is
+     * unmistakably a Special Estate Tile — its artwork (e.g. the Lion, a
+     * non-single-use animal worth 2) can look like a basic tile: a gold "Special"
+     * group title plus a "Special" corner badge on the tile. The two selections
+     * are independent; the confirm button is disabled until BOTH are chosen, then
+     * it sends actTakeEstateTile({ tileIdStr, col, row }) with the chosen tile's
+     * DOM id and the chosen cell's col/row. On success the "estateGridChanged"
+     * (the placed tile / the cell left empty), "estateOfferChanged" (the taken
+     * tile is gone from the offer, the supply refilled) and "upgradeChanged" (the
+     * `tileTaken` gate hides "Take an Estate Tile", the Forfeit / End-Action
+     * switch flips) notifications re-render the board, the offer and the buttons.
+     * Closes (cancels) on the backdrop, the close button, or Escape.
      */
     openTakeEstateTilePopup() {
         const meId = Number((this.game.gamedatas && this.game.gamedatas.me) || 0);
@@ -1732,10 +1736,46 @@ class UpgradeAction extends ActionStateBase {
         info.className = 'nr-upgrade-popup-info';
         panel.appendChild(info);
 
-        // The selectable offer tiles (each with its slot cost shown as a label).
+        // The selectable offer tiles, grouped by broad type (Basic / Special) so
+        // the single Special tile (the 1-Wine offer) is unmistakably marked as a
+        // Special Estate Tile — its artwork (notably the Lion, a non-single-use
+        // animal worth 2) can look like a Basic tile. The two groups sit SIDE BY
+        // SIDE (horizontally, as before), separated by a vertical "bar" (the
+        // divider); each group has a title (just the broad type — "Basic" /
+        // "Special" — since the per-tile cost is shown on each tile's own cost
+        // badge) and each special tile ALSO carries a "Special" corner badge
+        // (opposite the slot-cost badge).
         const offerEl = document.createElement('div');
         offerEl.className = 'nr-upgrade-popup-offer';
         panel.appendChild(offerEl);
+
+        // Build a labeled group (a title + a flex row of its tiles); return the
+        // row so the caller can append the group's tiles to it. The title is just
+        // the broad type ("Basic" / "Special") — the per-tile cost (free / 1 Coin
+        // / 1 Wine) is shown on each tile's own cost badge, so the header need not
+        // repeat it.
+        const addOfferGroup = (broadType, title) => {
+            const group = document.createElement('div');
+            group.className = 'nr-upgrade-popup-offer-group'
+                + (broadType === 'special' ? ' nr-upgrade-popup-offer-group-special' : '');
+            const gTitle = document.createElement('div');
+            gTitle.className = 'nr-upgrade-popup-offer-group-title';
+            gTitle.textContent = title;
+            group.appendChild(gTitle);
+            const row = document.createElement('div');
+            row.className = 'nr-upgrade-popup-offer-group-row';
+            group.appendChild(row);
+            offerEl.appendChild(group);
+            return row;
+        };
+        // Basic group (the 4 free / 1-Coin slots) then a vertical bar, then the
+        // Special group (the 1-Wine slot) — the sections sit left-to-right.
+        const basicRow = addOfferGroup('basic', _('Basic'));
+        // The vertical "bar" separating the Basic and Special sections.
+        const divider = document.createElement('div');
+        divider.className = 'nr-upgrade-popup-offer-divider';
+        offerEl.appendChild(divider);
+        const specialRow = addOfferGroup('special', _('Special'));
 
         // The acting player's 3x3 Production Area grid (clickable cells).
         const gridWrap = document.createElement('div');
@@ -1819,20 +1859,30 @@ class UpgradeAction extends ActionStateBase {
         });
 
         // The offer tiles (click to select; each shows its slot cost as a badge).
+        // Basic tiles go in the Basic row, the special tile(s) in the Special row,
+        // so the Special (1-Wine) tile is set apart and clearly marked.
         offer.forEach((tile, i) => {
             const el = this.game.createEstateTile(tile, 'nr-estate-offer-tile nr-trade-selectable');
-            // The slot cost (free / 1 Coin / 1 Wine) shown on the tile.
+            // The slot cost (free / 1 Coin / 1 Wine) shown on the tile (top-right).
             const cost = UpgradeAction.estateOfferCost(tile.broadType, Number(tile.locationArg));
             const costBadge = document.createElement('span');
             costBadge.className = 'nr-upgrade-offer-cost';
             costBadge.textContent = UpgradeAction.estateOfferCostLabel(cost);
             el.appendChild(costBadge);
+            // A "Special" corner badge (top-left) on the special tile(s) — its
+            // artwork (e.g. the Lion) can look like a basic tile.
+            if (tile.broadType === 'special') {
+                const specialBadge = document.createElement('span');
+                specialBadge.className = 'nr-upgrade-offer-special';
+                specialBadge.textContent = _('Special');
+                el.appendChild(specialBadge);
+            }
             el.addEventListener('click', () => {
                 selectedTile = tile;
                 refresh();
             });
             offerEls[i] = el;
-            offerEl.appendChild(el);
+            (tile.broadType === 'special' ? specialRow : basicRow).appendChild(el);
         });
 
         // The 3x3 grid cells (click to select: empty = place, occupied = replace).
