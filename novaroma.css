@@ -1833,7 +1833,9 @@
  * (gamedatas.estateGrids, Game::getEstateGrid); the grid's POSITION is a fixed
  * part of the printed board, set inline by createEstateGrid from the ESTATE_GRID_
  * * constants (Game.js) — left / top / width in % of the art, the height
- * following from the square aspect-ratio below.
+ * following from the square aspect-ratio below. The printed area is slightly
+ * taller than it is wide, so the square overlay is inscribed on its width and
+ * centred vertically (a small even gap above/below, no spill-over).
  *
  *   - .nr-estate-grid             the 3x3 overlay (absolute on the art; display-
  *                                 only, pointer-events none — the tiles are taken
@@ -1842,7 +1844,14 @@
  *                                 tile face anchors to it).
  *   - .nr-estate-grid-cell-empty  an empty cell (faint; shows the col/row label).
  *   - .nr-estate-grid-cell-occupied an occupied cell (dark; holds the tile face).
- *   - .nr-estate-grid-cell-label  the faint col/row label in an empty cell.
+ *   - .nr-estate-grid-cell-label  the col/row label in an empty cell, the raw
+ *                                 material over the good it produces (two lines:
+ *                                 a .nr-estate-grid-label-line each), made legible
+ *                                 (larger bolder font, high-opacity white, a dark
+ *                                 shadow). Hidden on other players' mini boards
+ *                                 (#nr-other-players) where the fixed px font can't
+ *                                 scale (see the rule after .nr-estate-grid-tile-
+ *                                 name).
  *   - .nr-estate-grid-tile        the placed tile's face (reuse .nr-estate-tile,
  *                                 overridden to FILL the cell: inset:0 / 100% / no
  *                                 transform).
@@ -1894,18 +1903,32 @@
     background: rgba(0, 0, 0, 0.4);
 }
 
-/* The faint col/row label in an empty cell (e.g. "stone / coin"). */
+/* The col/row label in an empty cell (e.g. "stone" over "coin"), so the player
+ * can read which raw material (column) and good (row) each grid location is. It
+ * is made legible against the varied landscape: a larger, bolder font, a high
+ * opacity white, and a dark shadow for contrast (the old faint 8px label was
+ * hard to read). The column and the row stack on two lines (flex-direction
+ * column) so the label wraps like the other boxes in the grid instead of
+ * crowding a single "stone / coin" line; each line is a .nr-estate-grid-label-
+ * line (the combined label is the cell's hover title). */
 .nr-estate-grid-cell-label {
     position: absolute;
     inset: 0;
     display: flex;
+    flex-direction: column;   /* the raw material over the good it produces */
     align-items: center;
     justify-content: center;
     text-align: center;
     padding: 2px;
-    font: 500 8px/1.1 system-ui, sans-serif;
-    color: rgba(255, 255, 255, 0.5);
+    font: 600 13px/1.1 system-ui, sans-serif;
+    color: rgba(255, 255, 255, 0.82);
+    text-shadow: 0 0 2px rgba(0, 0, 0, 0.85);
     pointer-events: none;
+}
+
+/* One line of the col/row label (the column, then the row). */
+.nr-estate-grid-label-line {
+    display: block;
 }
 
 /* The placed tile's face: reuse .nr-estate-tile (the sprite sheet + the inline
@@ -1937,11 +1960,22 @@
     justify-content: center;
     text-align: center;
     padding: 2px;
-    font: 700 8px/1.1 system-ui, sans-serif;
+    font: 700 13px/1.1 system-ui, sans-serif;
     color: #fff;
     text-shadow: 0 0 2px rgba(0, 0, 0, 0.9);
     background: rgba(40, 30, 50, 0.85);
     pointer-events: none;
+}
+
+/* Other players' "mini" boards (in #nr-other-players, max ~300px wide) are too
+ * small for the estate grid text to read: a fixed px font does not scale with
+ * the tiny board, so it crowds/overflows the cells. Hide the empty-cell col/row
+ * labels and the unknown-tile names there — the grid cells + the placed tiles'
+ * faces (background art, which DO scale with the board) still show, so the
+ * Production Area reads as a grid without the unreadable text. */
+#nr-other-players .nr-estate-grid-cell-label,
+#nr-other-players .nr-estate-grid-tile-name {
+    display: none;
 }
 
 /* ============ Take-an-Estate-Tile popup (Upgrade action, step 3) ==============
@@ -2088,10 +2122,11 @@
 .nr-upgrade-popup-grid .nr-estate-grid-cell:hover {
     border-color: rgba(242, 193, 78, 0.6);
 }
-/* The popup's cells are large enough to read; the board grid's 8px labels would
- * be tiny here. Bump the empty-cell label (the col/row resources, e.g. "stone /
- * coin") and the occupied cell's name (the unknown-tile fallback) up so the
- * resources in each grid location read clearly. */
+/* The popup's cells are large enough to read; the board grid's 13px labels would
+ * be a bit small here. Bump the empty-cell label (the col/row resources, the
+ * material over the good it produces — e.g. "stone" / "coin" on two lines) and
+ * the occupied cell's name (the unknown-tile fallback) up so the resources in
+ * each grid location read clearly. */
 .nr-upgrade-popup-grid .nr-estate-grid-cell-label {
     font: 500 14px/1.15 system-ui, sans-serif;
     color: rgba(255, 255, 255, 0.75);

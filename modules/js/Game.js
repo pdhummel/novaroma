@@ -4007,13 +4007,19 @@ export class Game {
     // the tile occupying each cell). The container is a square 3x3 CSS grid
     // (.nr-estate-grid in the CSS: aspect-ratio 1, grid-template repeat(3,1fr));
     // these constants set its left/top/width in % of the board art (the height
-    // follows from the square aspect-ratio). Measured on the art; tune visually.
+    // follows from the square aspect-ratio). The PRINTED Production Area on the
+    // art is slightly taller than it is wide (~33.6% wide x ~67.6% tall, i.e.
+    // ~1.07:1), so the square overlay is INScribed on the printed width (33.6% ->
+    // 63.3% tall) and centred vertically, leaving a small even gap above and
+    // below — that keeps the placed tiles inside the printed slots with no
+    // spill-over (the old 37% square was too tall and spilled over the top).
+    // Measured on the art; tune visually.
     /** Left edge of the estate grid, % of the player-board art width. */
-    static ESTATE_GRID_LEFT = 56.0;
+    static ESTATE_GRID_LEFT = 57.9;
     /** Top edge of the estate grid, % of the player-board art height. */
-    static ESTATE_GRID_TOP = 9.0;
+    static ESTATE_GRID_TOP = 17.1;
     /** Width of the estate grid (the square container), % of the art width. */
-    static ESTATE_GRID_WIDTH = 37.0;
+    static ESTATE_GRID_WIDTH = 33.6;
     /** Side of the square estate grid (3 columns x 3 rows = 9 cells). */
     static ESTATE_GRID_SIDE = 3;
 
@@ -4666,10 +4672,24 @@ export class Game {
                 el.appendChild(name);
             }
         } else {
-            // An empty cell: a faint col/row label (e.g. "stone / coin").
+            // An empty cell: a col/row label, the raw material (column) on the
+            // top line and the good (row) below, so it wraps to two lines (a
+            // single "stone / coin" line crowds the cell and is hard to read).
+            // The combined label is kept as the hover title.
             const label = document.createElement('span');
             label.className = 'nr-estate-grid-cell-label';
-            label.textContent = cell.label || '';
+            label.title = cell.label || '';
+            // Prefer the column/row parts the backend sends (colLabel / rowLabel);
+            // fall back to splitting the combined label on the " / " separator.
+            const parts = (cell.colLabel || cell.rowLabel)
+                ? [cell.colLabel || '', cell.rowLabel || '']
+                : String(cell.label || '').split(' / ').slice(0, 2);
+            parts.forEach((part) => {
+                const line = document.createElement('span');
+                line.className = 'nr-estate-grid-label-line';
+                line.textContent = part;
+                label.appendChild(line);
+            });
             el.appendChild(label);
         }
         return el;
