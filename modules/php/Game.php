@@ -1768,15 +1768,22 @@ class Game extends \Bga\GameFramework\Table
     // Player board: resource trackers.
     //
     // The player board's goods (0-5), influence (0-8, over 8 -> 1 coin each),
-    // Artisan pool (max 3) and held Achievement tokens (4 at setup) live as
-    // columns on the `player` table. The caps come
-    // from PlayerBoard (single source of truth); these helpers read and write
-    // them, clamping to the caps and applying the over-8-to-coins rule. Coins
-    // and Achievements are never capped (a count is only floored at 0).
+    // Available Artisan Area (any number during the round; capped at 3 in
+    // Cleanup) and held Achievement tokens (4 at setup) live as columns on the
+    // `player` table. The caps come from PlayerBoard (single source of truth);
+    // these helpers read and write them, clamping the goods / influence to their
+    // caps and applying the over-8-to-coins rule. Coins, Achievements and the
+    // Artisans are never capped in play (a count is only floored at 0) — the
+    // Artisans' cap of 3 is a Cleanup concern (PlayerBoard::clampArtisans),
+    // because "you may have any number of Artisans during the round" (rulebook
+    // p.13); it is enforced only when Cleanup returns the extras to the supply.
     // -------------------------------------------------------------------------
 
     /**
-     * Read a player's Artisan-pool count (0..ARTISAN_MAX).
+     * Read the Available Artisan Area count (the Artisans the player has hired
+     * and not yet placed; rulebook p.13). Any number is allowed during the round
+     * (the cap of 3 is a Cleanup concern, PlayerBoard::clampArtisans); the count
+     * is floored at 0 in play.
      *
      * @param int $playerId
      * @return int
@@ -1930,29 +1937,36 @@ class Game extends \Bga\GameFramework\Table
     }
 
     /**
-     * Set the Artisan-pool count, clamped to 0..ARTISAN_MAX. A value below 0 is
-     * floored at 0; a value over the cap is reduced to ARTISAN_MAX.
+     * Set the Available Artisan Area count, floored at 0 (rulebook p.13: "you
+     * may have any number of Artisans during the round"). A value below 0 is
+     * floored at 0; a value above the in-play count is stored as-is — the cap of
+     * 3 is a Cleanup concern (PlayerBoard::clampArtisans), NOT enforced here
+     * (Cleaning returns any over 3 to the supply). This is why the Produce
+     * hire (ProduceAction::actHireArtisan) can grow the count past 3: power can
+     * be 3 and the player starts with 1, so 4+ Artisans are reachable.
      *
      * @param int $playerId
-     * @param int $value the requested count (may be out of range; it is clamped)
+     * @param int $value the requested count (may be negative; it is floored at 0)
      * @return int the count actually stored
      */
     public function setArtisans(int $playerId, int $value): int
     {
-        $clamped = PlayerBoard::clampArtisans($value);
+        $count = max(0, $value);
         static::DbQuery(
-            "UPDATE `player` SET `player_artisans` = " . $clamped .
+            "UPDATE `player` SET `player_artisans` = " . $count .
             " WHERE `player_id` = " . (int) $playerId
         );
-        return $clamped;
+        return $count;
     }
 
     /**
-     * Change the Artisan-pool count by $delta (positive to add, negative to
-     * remove), clamped to 0..ARTISAN_MAX.
+     * Change the Available Artisan Area count by $delta (positive to hire / add,
+     * negative to spend / place), floored at 0. The cap of 3 is a Cleanup
+     * concern (PlayerBoard::clampArtisans), not enforced here (you may have any
+     * number of Artisans during the round — rulebook p.13).
      *
      * @param int $playerId
-     * @param int $delta the change (e.g. +1 to hire, -1 to place)
+     * @param int $delta the change (e.g. +1 to hire, -1 to spend for a Race step)
      * @return int the count actually stored
      */
     public function addArtisans(int $playerId, int $delta): int

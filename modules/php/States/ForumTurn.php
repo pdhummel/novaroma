@@ -396,6 +396,16 @@ class ForumTurn extends GameState
             // Basic offer refill (NextPlayer) and the Cleanup-Phase Special refill
             // are driven by the offer's gapped state, not this flag.
             'upgrade_tile_taken' => 0,
+            // The Produce powers already spent this turn (0..power). The Produce
+            // action (rulebook p.13) lets the player perform one sub-action per
+            // power (hire 1 Artisan for 1 Wheat, OR place 1 Artisan in the
+            // Production Area), in any order — so the powers form a BUDGET shared
+            // by the hire and (later) place sub-actions. Each sub-action spends
+            // one power (ProduceAction::actHireArtisan / markPowerUsed), and the
+            // powers remaining are `power - produce_power_used`
+            // (ProduceAction::producePowerRemaining). Reset per turn so a fresh
+            // turn re-opens the budget.
+            'produce_power_used' => 0,
         ];
     }
 

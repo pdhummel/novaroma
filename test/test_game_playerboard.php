@@ -5,7 +5,8 @@
  *   - resource trackers (player table columns):
  *       getGood / setGood / addGood        (goods, capped 0..5, excess wasted)
  *       getInfluence / setInfluence / addInfluence (0..8, over 8 -> +1 coin each)
- *       getArtisans / setArtisans / addArtisans     (0..3)
+ *       getArtisans / setArtisans / addArtisans     (floor at 0; cap of 3 is a
+ *                                                    Cleanup concern)
  *       getAchievements / setAchievements / addAchievements (floor at 0, no cap)
  *       getCoins
  *   - the 3x3 Estate tile grid (estate_tile table):
@@ -378,18 +379,20 @@ namespace {
     assert_true($g->getInfluence(1) === 0, 'getInfluence after over-spend is 0', $failures, $checks);
 
     // -----------------------------------------------------------------------
-    // 4. Artisans: setArtisans / addArtisans clamp to 0..3.
+    // 4. Artisans: setArtisans / addArtisans floor at 0 (the Available Artisan
+    //    Area holds any number during the round; the cap of 3 is a Cleanup
+    //    concern, PlayerBoard::clampArtisans).
     // -----------------------------------------------------------------------
-    echo "\n[4] Artisans (setArtisans / addArtisans, cap 3)\n";
+    echo "\n[4] Artisans (setArtisans / addArtisans, floor at 0)\n";
 
     $g = make_game();
     Table::seedPlayer(1);
     assert_true($g->setArtisans(1, 3) === 3, 'setArtisans(3) stores 3', $failures, $checks);
     assert_true($g->getArtisans(1) === 3, 'getArtisans after setArtisans(3) is 3', $failures, $checks);
-    assert_true($g->setArtisans(1, 5) === 3, 'setArtisans(5) clamps to 3', $failures, $checks);
+    assert_true($g->setArtisans(1, 5) === 5, 'setArtisans(5) stores 5 (no cap in play; the cap of 3 is a Cleanup concern)', $failures, $checks);
     assert_true($g->setArtisans(1, -1) === 0, 'setArtisans(-1) floors to 0', $failures, $checks);
     assert_true($g->addArtisans(1, 2) === 2, 'addArtisans(+2) from 0 = 2', $failures, $checks);
-    assert_true($g->addArtisans(1, 2) === 3, 'addArtisans(+2) clamps to 3', $failures, $checks);
+    assert_true($g->addArtisans(1, 2) === 4, 'addArtisans(+2) from 2 = 4 (grows past the old cap of 3)', $failures, $checks);
     assert_true($g->addArtisans(1, -10) === 0, 'addArtisans over-spend floors to 0', $failures, $checks);
 
     // -----------------------------------------------------------------------
